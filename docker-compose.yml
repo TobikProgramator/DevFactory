@@ -1,0 +1,105 @@
+# DevFactory platform. Everything binds to 127.0.0.1 only.
+# Run ./scripts/setup.sh once to generate .env, then: docker compose up -d --build
+name: devfactory
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: devfactory
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run ./scripts/setup.sh first}
+      POSTGRES_DB: devfactory
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [core]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devfactory -d devfactory"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks: [core]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # Isolated Docker daemon. The ONLY privileged container; generated code runs
+  # in containers nested inside it and never sees the host Docker socket.
+  dind:
+    build: ./dind
+    privileged: true
+    environment:
+      DOCKER_TLS_CERTDIR: /certs
+    volumes:
+      - dind-certs-ca:/certs/ca
+      - dind-certs-client:/certs/client
+      - dind-data:/var/lib/docker
+      - workspaces:/workspaces
+    networks:
+      exec:
+        aliases: [docker]
+    ports:
+      - "127.0.0.1:4100-4119:4100-4119"   # project previews
+    restart: unless-stopped
+
+  runner:
+    build: ./runner
+    environment:
+      RUNNER_TOKEN: ${RUNNER_TOKEN:?run ./scripts/setup.sh first}
+      DOCKER_HOST: tcp://docker:2376
+      DOCKER_TLS_VERIFY: "1"
+      DOCKER_CERT_PATH: /certs/client
+      WORKSPACES_ROOT: /workspaces
+    volumes:
+      - dind-certs-client:/certs/client:ro
+      - workspaces:/workspaces
+    networks: [exec, core]
+    depends_on: [dind]
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql+asyncpg://devfactory:${POSTGRES_PASSWORD}@postgres:5432/devfactory
+      REDIS_URL: redis://redis:6379/0
+      RUNNER_URL: http://runner:8100
+      RUNNER_TOKEN: ${RUNNER_TOKEN}
+      DEVFACTORY_SECRET_KEY: ${DEVFACTORY_SECRET_KEY:?run ./scripts/setup.sh first}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:3000}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      AUTO_RESUME_WORKFLOWS: ${AUTO_RESUME_WORKFLOWS:-false}
+    ports: ["127.0.0.1:8000:8000"]
+    networks: [core]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      runner: {condition: service_started}
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    environment:
+      BACKEND_URL: http://backend:8000
+    ports: ["127.0.0.1:3000:3000"]
+    networks: [core]
+    depends_on: [backend]
+    restart: unless-stopped
+
+networks:
+  core:
+  exec:
+
+volumes:
+  pgdata:
+  dind-data:
+  dind-certs-ca:
+  dind-certs-client:
+  workspaces:

@@ -1,0 +1,66 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* graphite control-room palette */
+  --base: 14 17 22;
+  --surface: 21 26 33;
+  --raised: 27 34 43;
+  --line: 37 45 56;
+  --strong: 54 64 78;
+  --ink: 230 234 240;
+  --muted: 138 148 163;
+  --faint: 91 101 115;
+  --amber: 232 162 61;
+  --teal: 76 181 138;
+  --coral: 229 100 90;
+  --violet: 156 140 240;
+  --sky: 96 165 222;
+  color-scheme: dark;
+}
+
+html, body { height: 100%; }
+body {
+  background: rgb(var(--base));
+  color: rgb(var(--ink));
+  font-feature-settings: "tnum" 1, "cv05" 1;
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: rgb(var(--amber) / 0.3); }
+:focus-visible { outline: 2px solid rgb(var(--amber) / 0.8); outline-offset: 1px; border-radius: 3px; }
+* { scrollbar-width: thin; scrollbar-color: rgb(var(--strong)) transparent; }
+
+@layer components {
+  .panel { @apply rounded-md border border-line bg-surface; }
+  .row-hover { @apply transition-colors hover:bg-raised/60; }
+  .th { @apply px-3 py-2 text-left text-xs font-medium text-muted; }
+  .td { @apply px-3 py-2 align-top text-sm; }
+  .field { @apply w-full rounded border border-line bg-canvas px-2.5 py-1.5 text-sm text-ink placeholder:text-faint
+           focus:border-strong focus:outline-none focus-visible:outline-none focus:ring-1 focus:ring-amber/50; }
+  .label { @apply mb-1 block text-xs font-medium text-muted; }
+  .prose-doc { @apply max-w-[76ch] text-base leading-relaxed text-ink/90; }
+  .prose-doc h1 { @apply mb-3 mt-6 text-xl font-semibold text-ink first:mt-0; }
+  .prose-doc h2 { @apply mb-2 mt-6 border-b border-line pb-1 text-lg font-semibold text-ink; }
+  .prose-doc h3 { @apply mb-1.5 mt-4 text-base font-semibold text-ink; }
+  .prose-doc p { @apply my-2.5; }
+  .prose-doc ul { @apply my-2 list-disc pl-5; }
+  .prose-doc ol { @apply my-2 list-decimal pl-5; }
+  .prose-doc li { @apply my-0.5; }
+  .prose-doc code { @apply rounded-sm bg-raised px-1 py-0.5 font-mono text-[12.5px]; }
+  .prose-doc pre { @apply my-3 overflow-x-auto rounded border border-line bg-canvas p-3; }
+  .prose-doc pre code { @apply bg-transparent p-0; }
+  .prose-doc table { @apply my-3 w-full border-collapse text-sm; }
+  .prose-doc th { @apply border border-line bg-raised px-2 py-1 text-left font-medium; }
+  .prose-doc td { @apply border border-line px-2 py-1 align-top; }
+  .prose-doc a { @apply text-sky underline underline-offset-2; }
+  .prose-doc blockquote { @apply my-3 border-l-2 border-strong pl-3 text-muted; }
+}
+
+@keyframes lamp { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.lamp-live { animation: lamp 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .lamp-live { animation: none; } }
+
+.react-flow__attribution { display: none; }
+.react-flow__controls button { background: rgb(var(--raised)); border-color: rgb(var(--line)); fill: rgb(var(--ink)); }
+.react-flow__controls button:hover { background: rgb(var(--strong)); }

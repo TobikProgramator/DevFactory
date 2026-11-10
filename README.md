@@ -1,0 +1,143 @@
+# DevFactory
+
+An autonomous AI software development company that runs on your machine. You describe a product; ten specialist
+LLM agents write the requirements, design the architecture, plan the work, implement it on Git branches inside
+isolated Docker containers, review each other's changes, run the tests, repair failures and deliver a runnable
+application with a live preview. A command centre shows all of it as it happens.
+
+Everything the interface shows comes from recorded activity: real model calls, real tool executions, real
+exit codes. Without a model provider configured, workflows pause and say so.
+
+## Requirements
+
+- Docker Desktop (or Docker Engine) with Compose v2, at least 8 GB of memory available to Docker
+- About 6 GB of disk for images
+- An API key for Anthropic or OpenAI, or an OpenAI-compatible endpoint, to run agents
+
+## Start
+
+```bash
+./scripts/setup.sh
+```
+
+```bash
+docker compose up -d --build
+```
+
+Then open http://localhost:3000 and create the administrator account.
+
+The first start builds the sandbox image inside the isolated Docker daemon, which takes several minutes. The
+"Sandbox" lamp in the top bar turns green when it is ready; the Execution environments page shows progress.
+
+### Add a model provider
+
+Either open **Settings → Model providers**, edit a provider, paste the key and press **Check connection**, or
+put the key in `.env` and restart the backend:
+
+```bash
+docker compose up -d backend
+```
+
+Keys entered in the UI are encrypted at rest and never sent back to the browser. Each agent uses the default
+provider and model (`claude-opus-5-5` for Anthropic) unless you change it under **Agent workforce**. For a
+cheaper trial run, give the builder agents a smaller model there and set a budget on the project.
+
+### Build something
+
+1. **Projects → New project**. "Fill with the finance dashboard example" loads the reference project: a
+   personal finance dashboard with transactions, categories, budgets, monthly analytics, charts, PostgreSQL,
+   a REST API and automated tests.
+2. Set a budget if you want a spending cap, then create the project and press **Start building**.
+3. Watch the pipeline on the project page. **Orchestration** shows the task graph, **Agent workforce** shows
+   each agent's model calls and tool executions, **Git & changes** shows commits and reviews.
+4. When delivery completes, the **Preview** tab runs the app from `main`.
+
+A paused workflow (budget reached, provider unavailable, backend restarted) resumes from its last checkpoint
+with **Resume**.
+
+## What is in the box
+
+| Area | Summary |
+|---|---|
+| Agents | Project Manager, Software Architect, UI/UX Designer, Frontend, Backend and Database Engineers, QA, Security, DevOps, Tech Lead. Each has a prompt, a model, tool permissions and budgets. |
+| Providers | Anthropic and OpenAI through their official SDKs, plus any OpenAI-compatible endpoint. Retries with backoff, health checks, token and cost tracking. |
+| Tools | Files, shell, background servers, tests, headless browser checks, git, documents, package inspection, Tech Lead consultation. Permission-checked and audited per call. |
+| Execution | Docker-in-Docker sandboxes: non-root, no capabilities, resource limits, no network by default, per-project isolation. |
+| Git | A real repository per project. One branch and worktree per task, Tech Lead review, platform-performed merges, conflict handling, rollback. |
+| Pipeline | Requirements → architecture and design → plan review → parallel implementation → verification and self-repair → security review → delivery. Checkpointed and resumable. |
+| Command centre | Overview, Projects, Agent workforce, Task board, Orchestration, Development workspace, Testing & QA, Git & changes, Execution environments, Usage & costs, Settings. |
+
+## Verifying the installation
+
+Run the automated suite inside the backend container:
+
+```bash
+docker compose exec backend python -m pytest tests -q
+```
+
+It includes an end-to-end test that drives the real orchestrator, tool system, sandbox containers and git
+through a complete project using a **scripted stand-in for the model** (`backend/tests/fake_llm.py`). The same
+scripted run can be executed against the live platform so you can see a finished project in the UI:
+
+```bash
+docker compose exec backend python -m tests.selftest
+```
+
+This creates a project named "Self-test: scripted pipeline run". It proves the machinery works; it is not an AI
+demonstration, and the project says so in its description.
+
+## Layout
+
+```
+backend/     FastAPI application, agent engine, orchestrator, Alembic migrations, tests
+runner/      execution service and the sandbox image definition
+dind/        isolated Docker daemon with firewall rules
+frontend/    Next.js command centre
+docs/        architecture, agents, API, database, security, plan, final report
+scripts/     setup.sh
+```
+
+## Configuration
+
+`.env` (created by `scripts/setup.sh`; see `.env.example`):
+
+| Variable | Purpose |
+|---|---|
+| `POSTGRES_PASSWORD`, `RUNNER_TOKEN`, `DEVFACTORY_SECRET_KEY` | Generated local secrets. The secret key encrypts stored provider keys; keep it if you keep the database. |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL` | Optional provider credentials from the environment. |
+| `AUTO_RESUME_WORKFLOWS` | `true` resumes interrupted workflows automatically when the backend starts. |
+
+Ports, all bound to 127.0.0.1: 3000 (UI), 8000 (API and WebSocket), 4100–4119 (project previews).
+
+## Development
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+```
+
+mounts `backend/` and `runner/app/` into their containers with live reload. For the frontend, run
+`npm install && npm run dev` in `frontend/` against the backend on port 8000.
+
+Create a migration after changing models:
+
+```bash
+docker compose exec backend alembic revision --autogenerate -m "describe the change"
+```
+
+## Documentation
+
+- [System architecture](docs/SYSTEM_ARCHITECTURE.md)
+- [Agent design](docs/AGENT_DESIGN.md)
+- [Security model](docs/SECURITY_MODEL.md)
+- [API specification](docs/API_SPECIFICATION.md) (interactive: http://localhost:8000/api/docs)
+- [Database schema](docs/DATABASE_SCHEMA.md)
+- [Implementation plan and status](docs/IMPLEMENTATION_PLAN.md)
+- [Final engineering report](docs/FINAL_REPORT.md)
+
+## Stopping and removing
+
+```bash
+docker compose down
+```
+
+keeps all data. Adding `-v` deletes the database, every project workspace and the sandbox image.

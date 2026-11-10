@@ -1,0 +1,130 @@
+"""Shared orchestration primitives: control-flow exceptions, checkpoints, artifacts, contexts."""
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections import defaultdict
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import func, select
+
+from ..agents.catalog import author_for
+from ..agents.runner import AgentOutcome
+from ..core.db import session_scope
+from ..core.events import emit
+from ..execution.client import get_runner
+from ..models import Artifact, Project, ProjectConfig, WorkflowCheckpoint, WorkflowExecution
+from ..tools.base import ToolContext
+from ..tools.git import record_commit
+
+PHASES = ["requirements", "design", "planning", "implementation", "qa", "delivery", "done"]
+# Serialises everything that writes to a project's main worktree (merges, platform commits).
+main_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
+class WorkflowPause(Exception):
+    """Stop cleanly at a safe point; the workflow can be resumed later."""
+
+    def __init__(self, reason: str, status: str = "paused"):
+        super().__init__(reason)
+        self.reason = reason
+        self.status = status
+
+
+class WorkflowFailure(Exception):
+    pass
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def raise_for_outcome(outcome: AgentOutcome, what: str) -> None:
+    """Translate non-success agent outcomes that should stop the whole workflow."""
+    if outcome.status == "budget_exceeded":
+        raise WorkflowPause(f"Budget exceeded during {what}: {outcome.error}")
+    if outcome.status == "provider_unavailable":
+        raise WorkflowPause(f"Model provider unavailable during {what}: {outcome.error}")
+    if outcome.status == "interrupted":
+        raise WorkflowPause(f"Stopped during {what}", status="interrupted")
+
+
+async def load_project(project_id: str) -> tuple[Project, ProjectConfig]:
+    async with session_scope() as db:
+        project = await db.get(Project, uuid.UUID(project_id))
+        if project is None:
+            raise WorkflowFailure("project no longer exists")
+        cfg = project.config
+        if cfg is None:
+            cfg = ProjectConfig(project_id=project.id, services=["postgres"])
+            db.add(cfg)
+            await db.flush()
+        return project, cfg
+
+
+def make_ctx(project_id: str, cfg: ProjectConfig, role: str, *, worktree: str = "main", branch: str = "main",
+             task_id: uuid.UUID | None = None) -> ToolContext:
+    return ToolContext(project_id=project_id, agent_role=role, worktree=worktree, branch=branch, task_id=task_id,
+                       services=list(cfg.services or []), network_policy=cfg.network_policy, cpus=cfg.cpu_limit,
+                       memory_mb=cfg.memory_mb, max_execution_seconds=cfg.max_execution_seconds)
+
+
+async def checkpoint(workflow_id: uuid.UUID, phase: str, note: str, state_update: dict[str, Any] | None = None) -> None:
+    """Atomically advance the workflow to `phase` and record a checkpoint row."""
+    async with session_scope() as db:
+        wf = await db.get(WorkflowExecution, workflow_id, with_for_update=True)
+        if wf is None:
+            return
+        state = {**(wf.state or {}), **(state_update or {})}
+        wf.phase, wf.state, wf.updated_at = phase, state, now()
+        seq = (await db.execute(select(func.coalesce(func.max(WorkflowCheckpoint.seq), 0))
+                                .where(WorkflowCheckpoint.workflow_id == workflow_id))).scalar_one() + 1
+        db.add(WorkflowCheckpoint(workflow_id=workflow_id, seq=seq, phase=phase, note=note, state=state))
+        project_id = wf.project_id
+    await emit("checkpoint", f"Checkpoint: {note}", project_id=project_id, payload={"phase": phase})
+
+
+async def get_state(workflow_id: uuid.UUID) -> dict[str, Any]:
+    async with session_scope() as db:
+        wf = await db.get(WorkflowExecution, workflow_id)
+        return dict(wf.state or {}) if wf else {}
+
+
+async def save_artifact(project_id: str, kind: str, title: str, content: str, role: str | None,
+                        path: str | None = None, data: dict | None = None) -> Artifact:
+    async with session_scope() as db:
+        version = (await db.execute(select(func.coalesce(func.max(Artifact.version), 0))
+                                    .where(Artifact.project_id == uuid.UUID(project_id), Artifact.kind == kind)
+                                    )).scalar_one() + 1
+        art = Artifact(project_id=uuid.UUID(project_id), kind=kind, title=title[:200], content=content, path=path,
+                       data=data or {}, created_by_role=role, version=version)
+        db.add(art)
+        await db.flush()
+    await emit("artifact_created", f"{title} (v{version})", project_id=project_id, agent_role=role,
+               payload={"kind": kind, "path": path, "version": version})
+    return art
+
+
+async def has_artifact(project_id: str, kind: str) -> bool:
+    async with session_scope() as db:
+        return (await db.execute(select(func.count()).select_from(Artifact)
+                                 .where(Artifact.project_id == uuid.UUID(project_id), Artifact.kind == kind)
+                                 )).scalar_one() > 0
+
+
+async def commit_to_main(project_id: str, files: dict[str, str], message: str, role: str | None) -> dict | None:
+    """Write files into the main worktree and commit them, attributed to `role` (or the platform)."""
+    runner = get_runner()
+    async with main_locks[project_id]:
+        for path, content in files.items():
+            await runner.write_file(project_id, path, content, "main")
+        name, email = author_for(role) if role else ("DevFactory", "platform@devfactory.local")
+        res = await runner.git(project_id, "commit", worktree="main", message=message, author_name=name,
+                               author_email=email)
+    commit = res.get("commit")
+    if commit:
+        await record_commit(project_id, commit, "main", role, None)
+        await emit("commit_created", f"{commit['sha'][:9]} {message[:120]}", project_id=project_id, agent_role=role,
+                   payload={"sha": commit["sha"], "branch": "main", "files": len(commit["files"])})
+    return commit

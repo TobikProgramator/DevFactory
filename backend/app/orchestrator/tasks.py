@@ -1,0 +1,351 @@
+"""Phases 3-4: parallel task execution on isolated branches, Tech Lead review, integration."""
+from __future__ import annotations
+
+import asyncio
+import uuid
+
+from sqlalchemy import select, update
+
+from ..agents import results
+from ..agents.catalog import ROLES, author_for
+from ..agents.runner import STOP_KEY, run_agent, stop_requested
+from ..core.db import session_scope
+from ..core.events import emit
+from ..core.logging import get_logger
+from ..core.redis import get_redis
+from ..execution.client import RunnerError, get_runner
+from ..models import MergeReview, ProjectConfig, Task, TaskDependency
+from ..tools.base import ToolContext, clip
+from ..tools.git import commit_worktree, record_commit
+from .state import WorkflowPause, load_project, main_locks, make_ctx, now, raise_for_outcome
+
+log = get_logger("orchestrator.tasks")
+TERMINAL_BAD = {"failed", "blocked", "cancelled"}
+# Global cap on simultaneously running builder agents across all projects (Settings → Limits).
+_global_slots = asyncio.Semaphore(4)
+
+
+def set_global_concurrency(n: int) -> None:
+    global _global_slots
+    _global_slots = asyncio.Semaphore(max(1, int(n)))
+
+
+async def _set_task(task_id: uuid.UUID, **values) -> None:
+    async with session_scope() as db:
+        await db.execute(update(Task).where(Task.id == task_id).values(**values))
+
+
+async def refresh_ready(project_id: str) -> None:
+    """pending → ready when every dependency is done; pending → blocked when one can never finish."""
+    pid = uuid.UUID(project_id)
+    async with session_scope() as db:
+        tasks = {t.id: t for t in (await db.execute(select(Task).where(Task.project_id == pid))).scalars()}
+        deps: dict[uuid.UUID, list[uuid.UUID]] = {}
+        for d in (await db.execute(select(TaskDependency).where(TaskDependency.task_id.in_(tasks)))).scalars():
+            deps.setdefault(d.task_id, []).append(d.depends_on_id)
+        changed = True
+        blocked: list[Task] = []
+        while changed:  # propagate blocking through chains in one pass
+            changed = False
+            for t in tasks.values():
+                if t.status != "pending":
+                    continue
+                states = [tasks[d].status for d in deps.get(t.id, []) if d in tasks]
+                if any(s in TERMINAL_BAD for s in states):
+                    t.status, t.error = "blocked", "A task this one depends on did not complete."
+                    blocked.append(t)
+                    changed = True
+                elif all(s == "done" for s in states):
+                    t.status = "ready"
+                    changed = True
+    for t in blocked:
+        await emit("task_blocked", f"{t.key} blocked: dependency did not complete", project_id=project_id,
+                   agent_role=t.agent_role, task_id=t.id)
+
+
+async def claim_ready(project_id: str, limit: int) -> list[Task]:
+    """Atomically move up to `limit` ready tasks to in_progress so no task is ever started twice."""
+    if limit <= 0:
+        return []
+    async with session_scope() as db:
+        rows = (await db.execute(
+            select(Task).where(Task.project_id == uuid.UUID(project_id), Task.status == "ready")
+            .order_by(Task.position).limit(limit).with_for_update(skip_locked=True))).scalars().all()
+        for t in rows:
+            t.status, t.started_at = "in_progress", t.started_at or now()
+        return list(rows)
+
+
+def task_brief(task: Task, dep_notes: list[str], conflicts: list[str]) -> str:
+    criteria = "\n".join(f"- {c}" for c in task.acceptance_criteria) or "- (none given)"
+    files = ", ".join(task.relevant_files) or "not specified"
+    parts = [
+        f"Your task: {task.key} — {task.title}\n\n<task_description>\n{task.description}\n</task_description>\n\n"
+        f"Acceptance criteria:\n{criteria}\n\nRelevant files: {files}\n\n"
+        f"You are on branch `{task.branch}`, which contains everything merged into main so far. Start by reading "
+        "the architecture (read_document) and looking at the current repository state (list_dir), then do the "
+        "work, verify it, commit, and call complete_task."]
+    if dep_notes:
+        parts.append("Already merged work this task builds on:\n" + "\n".join(dep_notes))
+    if conflicts:
+        parts.append("IMPORTANT: main was merged into your branch and these files contain conflict markers "
+                     "(<<<<<<< / ======= / >>>>>>>). Resolve every conflict keeping both sides' intent, make sure "
+                     "the code works, then commit:\n" + "\n".join(f"- {c}" for c in conflicts))
+    if task.review_feedback:
+        parts.append(f"This is attempt {task.iterations}. Your previous submission was not accepted:\n"
+                     f"<feedback>\n{task.review_feedback}\n</feedback>\nYour earlier work is still on this "
+                     "branch. Address every point, re-verify, and submit again.")
+    return "\n\n".join(parts)
+
+
+def review_brief(task: Task, report: dict, diff: dict) -> str:
+    criteria = "\n".join(f"- {c}" for c in task.acceptance_criteria)
+    return (
+        f"Review task {task.key} — {task.title}, implemented by the {ROLES[task.agent_role].name} on branch "
+        f"`{task.branch}`. The branch is checked out in your workspace.\n\n"
+        f"<task_description>\n{task.description}\n</task_description>\n\nAcceptance criteria:\n{criteria}\n\n"
+        f"The agent's own report (unverified claims):\n<agent_report>\nstatus: {report.get('status')}\n"
+        f"summary: {report.get('summary')}\nverification: {report.get('verification')}\n</agent_report>\n\n"
+        f"Actual diff against main:\n<diff_stat>\n{diff.get('stat') or '(no changes)'}\n</diff_stat>\n"
+        f"<diff>\n{clip(diff.get('patch') or '', 30000)}\n</diff>\n\n"
+        "Verify independently: read the changed files, and run the relevant tests or build yourself (install "
+        "dependencies are already present if the agent installed them; you cannot install). Approve when the "
+        "acceptance criteria are met and nothing is broken. Request changes only for real defects, missing "
+        "acceptance criteria, broken tests/build, or violations of the architecture contract — not for style "
+        "preferences. For each issue give the file, the problem and the exact change required.")
+
+
+async def merge_into_main(project_id: str, task: Task) -> dict:
+    runner = get_runner()
+    async with main_locks[project_id]:
+        # Platform checks may have left generated changes (lockfiles) on main; keep them out of the merge's way.
+        leftover = await runner.git(project_id, "commit", worktree="main",
+                                    message="chore: sync files generated during verification")
+        if leftover.get("commit"):
+            await record_commit(project_id, leftover["commit"], "main", None, None)
+        name, email = author_for("tech_lead")
+        res = await runner.git(project_id, "merge", worktree="main", branch=task.branch,
+                               message=f"Merge {task.key}: {task.title}", author_name=name, author_email=email,
+                               abort_on_conflict=True)
+        if res["merged"]:
+            await record_commit(project_id, {"sha": res["sha"], "message": f"Merge {task.key}: {task.title}",
+                                             "files": res["files"]}, "main", "tech_lead", task.id, is_merge=True)
+    return res
+
+
+async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: ProjectConfig) -> None:
+    """Drive one task through implement → review → merge, with bounded retries."""
+    runner = get_runner()
+    pid = uuid.UUID(project_id)
+    while True:
+        async with session_scope() as db:
+            task = await db.get(Task, task_id)
+            if task is None or task.status in ("done", "cancelled"):
+                return
+            if task.iterations >= cfg.max_task_iterations:
+                task.status, task.finished_at = "failed", now()
+                task.error = (f"Gave up after {task.iterations} attempts. Last feedback: "
+                              f"{(task.review_feedback or 'none')[:1500]}")
+                key, title, role = task.key, task.title, task.agent_role
+                failed = True
+            else:
+                task.iterations += 1
+                task.status = "in_progress"
+                task.worktree = task.worktree or task.key.lower()
+                task.branch = task.branch or f"task/{task.key}-{task.agent_role.replace('_', '-')}"
+                failed = False
+            dep_ids = (await db.execute(select(TaskDependency.depends_on_id)
+                                        .where(TaskDependency.task_id == task_id))).scalars().all()
+            dep_notes = [f"- {d.key} {d.title}: {(d.result_summary or '')[:400]}"
+                         for d in (await db.execute(select(Task).where(Task.id.in_(dep_ids)))).scalars()] \
+                if dep_ids else []
+        if failed:
+            await emit("task_failed", f"{key} {title} failed after the maximum number of attempts",
+                       project_id=project_id, agent_role=role, task_id=task_id)
+            return
+
+        ctx: ToolContext = make_ctx(project_id, cfg, task.agent_role, worktree=task.worktree, branch=task.branch,
+                                    task_id=task.id)
+        await runner.add_worktree(project_id, task.worktree, task.branch, "main")
+        try:
+            await commit_worktree(ctx, f"{task.key}: carry over uncommitted work")
+        except RunnerError:  # an interrupted run left a half-finished merge behind
+            await runner.git(project_id, "merge_abort", worktree=task.worktree)
+            await commit_worktree(ctx, f"{task.key}: carry over uncommitted work")
+        name, email = author_for(task.agent_role)
+        sync = await runner.git(project_id, "merge", worktree=task.worktree, branch="main",
+                                message=f"Merge main into {task.branch}", author_name=name, author_email=email,
+                                abort_on_conflict=False)
+        conflicts = [] if sync["merged"] else sync.get("conflicts", [])
+        if conflicts:
+            await emit("merge_conflict", f"{task.key}: conflicts with main in {', '.join(conflicts[:5])}",
+                       project_id=project_id, agent_role=task.agent_role, task_id=task.id,
+                       payload={"files": conflicts})
+        await emit("task_started", f"{ROLES[task.agent_role].name} started {task.key} {task.title}"
+                   + (f" (attempt {task.iterations})" if task.iterations > 1 else ""),
+                   project_id=project_id, agent_role=task.agent_role, task_id=task.id,
+                   payload={"key": task.key, "attempt": task.iterations})
+
+        async with _global_slots:
+            outcome = await run_agent(project_id=project_id, role=task.agent_role, purpose="implement",
+                                      brief=task_brief(task, dep_notes, conflicts), ctx=ctx,
+                                      result_tool=results.COMPLETE_TASK, workflow_id=wf_id)
+        try:
+            await commit_worktree(ctx, f"{task.key}: {task.title}")
+        except RunnerError as exc:  # unresolved conflict markers left behind
+            await _set_task(task_id, status="changes_requested",
+                            review_feedback=f"Your branch could not be committed: {exc.detail}")
+            raise_for_outcome(outcome, f"task {task.key}")
+            continue
+        raise_for_outcome(outcome, f"task {task.key}")
+        if conflicts:
+            left = await runner.search(project_id, r"^(<<<<<<<|>>>>>>>) ", task.worktree)
+            if left["matches"]:
+                files = sorted({m["path"] for m in left["matches"]})
+                await _set_task(task_id, status="changes_requested",
+                                review_feedback="Conflict markers are still present in: " + ", ".join(files))
+                continue
+        if not outcome.ok or not outcome.result:
+            await _set_task(task_id, status="changes_requested",
+                            review_feedback=f"The previous attempt ended without a result ({outcome.error}). "
+                                            "Continue from the work already on the branch.")
+            continue
+        report = outcome.result
+        if report["status"] == "blocked":
+            await _set_task(task_id, status="blocked", error=report.get("blocker"), finished_at=now(),
+                            result_summary=report.get("summary"))
+            await emit("task_blocked", f"{task.key} blocked: {(report.get('blocker') or '')[:200]}",
+                       project_id=project_id, agent_role=task.agent_role, task_id=task_id)
+            return
+
+        # ---- review -------------------------------------------------------------------------
+        await _set_task(task_id, status="in_review", result_summary=report.get("summary"))
+        diff = await runner.git(project_id, "diff", base="main", head=task.branch)
+        await emit("review_requested", f"{task.key} submitted for Tech Lead review ({len(diff['files'])} files)",
+                   project_id=project_id, agent_role=task.agent_role, task_id=task_id)
+        lead_ctx = make_ctx(project_id, cfg, "tech_lead", worktree=task.worktree, branch=task.branch,
+                            task_id=task.id)
+        async with _global_slots:
+            review = await run_agent(project_id=project_id, role="tech_lead", purpose="review",
+                                     brief=review_brief(task, report, diff), ctx=lead_ctx,
+                                     result_tool=results.REVIEW, workflow_id=wf_id)
+        raise_for_outcome(review, f"review of {task.key}")
+        if not review.ok or not review.result:
+            await _set_task(task_id, status="failed", finished_at=now(),
+                            error=f"Tech Lead review could not be completed: {review.error}")
+            await emit("task_failed", f"{task.key}: review could not be completed", project_id=project_id,
+                       agent_role="tech_lead", task_id=task_id)
+            return
+        verdict = review.result
+        approved = verdict["decision"] == "approve"
+        async with session_scope() as db:
+            mr = MergeReview(project_id=pid, task_id=task_id, branch=task.branch, reviewer_run_id=review.run_id,
+                             decision="approved" if approved else "changes_requested",
+                             summary=verdict["summary"], issues=verdict.get("issues") or [],
+                             diff_stat=(diff.get("stat") or "")[:8000],
+                             status="open" if approved else "changes_requested")
+            db.add(mr)
+            await db.flush()
+            mr_id = mr.id
+        if not approved:
+            issues = "\n".join(f"- {i.get('file') or 'general'}: {i['problem']} → {i['required_change']}"
+                               for i in verdict.get("issues") or [])
+            await _set_task(task_id, status="changes_requested",
+                            review_feedback=f"{verdict['summary']}\n{issues}")
+            await emit("review_changes_requested", f"Tech Lead requested changes on {task.key}",
+                       project_id=project_id, agent_role="tech_lead", task_id=task_id,
+                       payload={"issues": len(verdict.get('issues') or [])})
+            continue
+        await emit("review_approved", f"Tech Lead approved {task.key}", project_id=project_id,
+                   agent_role="tech_lead", task_id=task_id)
+
+        # ---- integration --------------------------------------------------------------------
+        merged = {"merged": True, "sha": None, "conflicts": []}
+        if diff["files"]:
+            merged = await merge_into_main(project_id, task)
+        if not merged["merged"]:
+            async with session_scope() as db:
+                await db.execute(update(MergeReview).where(MergeReview.id == mr_id)
+                                 .values(status="conflict", conflicts=merged.get("conflicts") or []))
+            await _set_task(task_id, status="changes_requested",
+                            review_feedback="Your branch was approved but could not be merged because main changed "
+                                            "in the meantime. Resolve the conflicts with main and resubmit. "
+                                            + (merged.get("detail") or "")[:1500])
+            await emit("merge_conflict", f"{task.key} could not be merged into main", project_id=project_id,
+                       agent_role="tech_lead", task_id=task_id, payload={"files": merged.get("conflicts")})
+            continue
+        async with session_scope() as db:
+            await db.execute(update(MergeReview).where(MergeReview.id == mr_id)
+                             .values(status="merged", merge_sha=merged.get("sha")))
+        await _set_task(task_id, status="done", finished_at=now(), review_feedback=None, error=None)
+        await emit("merge_completed", f"{task.key} merged into main"
+                   + (f" ({merged['sha'][:9]})" if merged.get("sha") else " (no file changes)"),
+                   project_id=project_id, agent_role="tech_lead", task_id=task_id,
+                   payload={"sha": merged.get("sha"), "branch": task.branch})
+        await emit("task_completed", f"{task.key} {task.title} completed", project_id=project_id,
+                   agent_role=task.agent_role, task_id=task_id)
+        try:  # the branch stays for history; the worktree and its sandbox are no longer needed
+            await runner.remove_worktree(project_id, task.worktree)
+        except RunnerError as exc:
+            log.warning("worktree_cleanup_failed", task=task.key, error=exc.detail)
+        return
+
+
+async def run_implementation(project_id: str, wf_id: uuid.UUID) -> None:
+    """Dependency-aware scheduler: runs every runnable task, in parallel up to the configured limit."""
+    _, cfg = await load_project(project_id)
+    running: dict[asyncio.Task, uuid.UUID] = {}
+    pause: WorkflowPause | None = None
+    try:
+        pause = await _schedule(project_id, wf_id, cfg, running)
+    finally:
+        # If the scheduler itself is cancelled (backend shutdown), its task coroutines must die with it;
+        # otherwise an orphan could keep working and the task would run twice after a resume.
+        orphans = [t for t in running if not t.done()]
+        for t in orphans:
+            t.cancel()
+        if orphans:
+            await asyncio.gather(*orphans, return_exceptions=True)
+    if pause:
+        raise pause
+
+
+async def _schedule(project_id: str, wf_id: uuid.UUID, cfg: ProjectConfig,
+                    running: dict[asyncio.Task, uuid.UUID]) -> WorkflowPause | None:
+    pause: WorkflowPause | None = None
+    while True:
+        if pause is None:
+            stop = await stop_requested(project_id)
+            if stop:
+                pause = WorkflowPause(f"{stop} requested", status="interrupted")
+        if pause is None:
+            await refresh_ready(project_id)
+            for t in await claim_ready(project_id, max(1, cfg.max_concurrent_agents) - len(running)):
+                running[asyncio.create_task(run_task(project_id, wf_id, t.id, cfg), name=f"task-{t.key}")] = t.id
+        if not running:
+            break
+        done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+        for fut in done:
+            task_id = running.pop(fut)
+            exc = fut.exception()
+            if isinstance(exc, WorkflowPause):
+                if pause is None:
+                    pause = exc
+                    # Ask sibling agents to stop at their next safe point.
+                    await get_redis().set(STOP_KEY.format(project_id=project_id), "pause", ex=3600, nx=True)
+            elif exc is not None:
+                log.error("task_crashed", task_id=str(task_id), error=repr(exc))
+                await _set_task(task_id, status="failed", finished_at=now(),
+                                error=f"Platform error: {exc.__class__.__name__}: {exc}"[:2000])
+                await emit("task_failed", f"Task failed with a platform error: {exc}"[:300],
+                           project_id=project_id, task_id=task_id)
+    return pause
+
+
+async def task_counts(project_id: str) -> dict[str, int]:
+    async with session_scope() as db:
+        rows = (await db.execute(select(Task.status).where(Task.project_id == uuid.UUID(project_id)))).scalars().all()
+    out: dict[str, int] = {}
+    for s in rows:
+        out[s] = out.get(s, 0) + 1
+    return out

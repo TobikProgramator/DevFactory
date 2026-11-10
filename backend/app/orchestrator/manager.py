@@ -1,0 +1,149 @@
+"""Process-level workflow control: start, pause, resume, cancel and crash recovery."""
+from __future__ import annotations
+
+import asyncio
+import uuid
+
+from sqlalchemy import select
+
+from ..agents.runner import STOP_KEY
+from ..core.config import get_settings
+from ..core.db import session_scope
+from ..core.events import emit
+from ..core.logging import get_logger
+from ..core.redis import get_redis
+from ..models import Project, WorkflowExecution
+from .engine import release_in_flight, run_workflow
+from .state import now
+
+log = get_logger("orchestrator.manager")
+LOCK_KEY = "devfactory:wf:lock:{project_id}"
+LOCK_TTL = 45
+RESUMABLE = ("pending", "paused", "interrupted", "failed")
+_running: dict[str, asyncio.Task] = {}
+
+
+class WorkflowConflict(Exception):
+    pass
+
+
+def is_running(project_id: str) -> bool:
+    task = _running.get(project_id)
+    return bool(task and not task.done())
+
+
+async def _guarded(project_id: str, wf_id: uuid.UUID, token: str) -> None:
+    """Run the workflow while holding a Redis lock so two processes can never drive one project."""
+    redis = get_redis()
+    key = LOCK_KEY.format(project_id=project_id)
+
+    async def heartbeat() -> None:
+        while True:
+            await asyncio.sleep(LOCK_TTL / 3)
+            if await redis.get(key) == token:
+                await redis.expire(key, LOCK_TTL)
+
+    beat = asyncio.create_task(heartbeat())
+    try:
+        await run_workflow(project_id, wf_id)
+    finally:
+        beat.cancel()
+        try:
+            if await redis.get(key) == token:
+                await redis.delete(key)
+        except Exception:
+            pass
+        _running.pop(project_id, None)
+
+
+async def start(project_id: str) -> WorkflowExecution:
+    """Start a new workflow, or resume the project's latest unfinished one from its checkpoint."""
+    if is_running(project_id):
+        raise WorkflowConflict("A workflow is already running for this project.")
+    pid = uuid.UUID(project_id)
+    token = uuid.uuid4().hex
+    redis = get_redis()
+    if not await redis.set(LOCK_KEY.format(project_id=project_id), token, nx=True, ex=LOCK_TTL):
+        raise WorkflowConflict("Another process is running this project's workflow.")
+    try:
+        async with session_scope() as db:
+            if await db.get(Project, pid) is None:
+                raise WorkflowConflict("Project not found.")
+            wf = (await db.execute(select(WorkflowExecution).where(WorkflowExecution.project_id == pid)
+                                   .order_by(WorkflowExecution.created_at.desc()).limit(1))).scalar_one_or_none()
+            if wf is None or wf.status in ("completed", "cancelled"):
+                if wf is not None and wf.status == "completed":
+                    raise WorkflowConflict("This project's workflow has already completed.")
+                wf = WorkflowExecution(project_id=pid, status="pending", phase="requirements", state={})
+                db.add(wf)
+                await db.flush()
+            elif wf.status not in RESUMABLE and wf.status != "running":
+                raise WorkflowConflict(f"Workflow is {wf.status} and cannot be started.")
+            wf.status, wf.updated_at = "running", now()
+            wf_id = wf.id
+    except BaseException:
+        await redis.delete(LOCK_KEY.format(project_id=project_id))
+        raise
+    _running[project_id] = asyncio.create_task(_guarded(project_id, wf_id, token), name=f"workflow-{project_id}")
+    return wf
+
+
+async def request_stop(project_id: str, mode: str) -> bool:
+    """Ask a running workflow to stop at the next safe point. mode: 'pause' | 'cancel'."""
+    if not is_running(project_id):
+        return False
+    await get_redis().set(STOP_KEY.format(project_id=project_id), mode, ex=3600)
+    await emit(f"workflow_{mode}_requested", f"{mode.capitalize()} requested; agents stop at their next step",
+               project_id=project_id)
+    return True
+
+
+async def cancel_idle(project_id: str) -> bool:
+    """Cancel a workflow that is not currently running (paused/interrupted/failed)."""
+    pid = uuid.UUID(project_id)
+    async with session_scope() as db:
+        wf = (await db.execute(select(WorkflowExecution).where(WorkflowExecution.project_id == pid)
+                               .order_by(WorkflowExecution.created_at.desc()).limit(1))).scalar_one_or_none()
+        if wf is None or wf.status in ("completed", "cancelled", "running"):
+            return False
+        wf.status, wf.finished_at = "cancelled", now()
+        project = await db.get(Project, pid)
+        if project:
+            project.status = "cancelled"
+    return True
+
+
+async def recover_on_startup() -> None:
+    """After a restart nothing is running: mark stale 'running' workflows interrupted and optionally resume."""
+    redis = get_redis()
+    async with session_scope() as db:
+        candidates = (await db.execute(select(WorkflowExecution).where(WorkflowExecution.status == "running"))
+                      ).scalars().all()
+        # A live lock means another process is driving that workflow right now: it is not stale.
+        stale = [wf for wf in candidates
+                 if not await redis.exists(LOCK_KEY.format(project_id=str(wf.project_id)))]
+        ids = [(str(wf.project_id), wf.id) for wf in stale]
+        for wf in stale:
+            wf.status, wf.pause_reason = "interrupted", "Backend restarted while the workflow was running"
+            project = await db.get(Project, wf.project_id)
+            if project:
+                project.status = "interrupted"
+    for project_id, _ in ids:
+        await release_in_flight(uuid.UUID(project_id), "backend restarted")
+        await get_redis().delete(LOCK_KEY.format(project_id=project_id), STOP_KEY.format(project_id=project_id))
+        await emit("workflow_interrupted", "Backend restarted; workflow can be resumed from its last checkpoint",
+                   project_id=project_id)
+        if get_settings().auto_resume_workflows:
+            try:
+                await start(project_id)
+                log.info("workflow_auto_resumed", project_id=project_id)
+            except WorkflowConflict as exc:
+                log.warning("auto_resume_failed", project_id=project_id, error=str(exc))
+
+
+async def shutdown() -> None:
+    tasks = [t for t in _running.values() if not t.done()]
+    for t in tasks:
+        t.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)

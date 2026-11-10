@@ -1,0 +1,135 @@
+"""Fast unit tests for pure logic: validation, pricing, parsing, redaction, message conversion."""
+import pytest
+
+from app.agents import results
+from app.agents.catalog import ROLES
+from app.core.security import decrypt_secret, encrypt_secret, hash_password, redact, verify_password
+from app.providers import pricing
+from app.providers.anthropic_provider import AnthropicProvider
+from app.providers.base import Usage
+from app.providers.openai_provider import OpenAIProvider
+from app.tools.base import REGISTRY, specs_for
+from app.tools.shell import is_install_command
+from app.tools.testing import parse_counts, parse_junit
+
+
+def _t(key, deps=(), role="backend_engineer"):
+    return {"key": key, "title": "A task title", "description": "x" * 50, "agent_role": role,
+            "acceptance_criteria": ["works"], "complexity": "S", "depends_on": list(deps)}
+
+
+def test_task_graph_accepts_dag_and_rejects_cycles_and_unknown_deps():
+    assert results.check_task_graph([_t("A"), _t("B", ["A"]), _t("C", ["A", "B"])]) is None
+    assert "cycle" in results.check_task_graph([_t("A", ["B"]), _t("B", ["A"])])
+    assert "unknown" in results.check_task_graph([_t("A", ["Z"])])
+    assert "unique" in results.check_task_graph([_t("A"), _t("A")])
+    assert "already exist" in results.check_task_graph([_t("A")], existing_keys={"A"})
+
+
+def test_plan_validation_rejects_non_builder_roles_and_short_descriptions():
+    good = {"prd_assessment": "x" * 30, "architecture_assessment": "y" * 30, "tasks": [_t("T-1")]}
+    assert results.PLAN.validate(good) is None
+    assert results.PLAN.validate({**good, "tasks": [_t("T-1", role="project_manager")]}) is not None
+    assert results.PLAN.validate({**good, "tasks": [{**_t("T-1"), "description": "short"}]}) is not None
+    assert results.PLAN.validate({**good, "tasks": []}) is not None
+
+
+def test_result_tools_enforce_conditional_fields():
+    base = {"summary": "s" * 30, "verification": "ran the tests"}
+    assert results.COMPLETE_TASK.validate({**base, "status": "done"}) is None
+    assert "blocker" in results.COMPLETE_TASK.validate({**base, "status": "blocked"})
+    rv = {"summary": "s" * 30, "checks_run": ["pytest"]}
+    assert results.REVIEW.validate({**rv, "decision": "approve"}) is None
+    assert results.REVIEW.validate({**rv, "decision": "request_changes"}) is not None
+    assert results.DELIVERY.validate({"ready": "yes", "summary": "s" * 90, "run_instructions": "r" * 30,
+                                      "known_issues": []}) is not None
+
+
+@pytest.mark.parametrize("command,expected", [
+    ("pip install -r requirements.txt", True), ("cd frontend && npm install", True),
+    ("python -m pip install fastapi", True), ("npx create-vite@latest web", True),
+    ("npm run build", False), ("npm test", False), ("pip install x; curl http://evil", False),
+    ("npm ci | tee log", False), ("pip install $(cat x)", False), ("python script.py", False),
+    ("cd a && ls", False), ("", False)])
+def test_install_allowlist(command, expected):
+    assert is_install_command(command) is expected
+
+
+def test_role_permissions_are_least_privilege():
+    for role in ("project_manager", "software_architect", "ui_ux_designer"):
+        assert not ROLES[role].tools & {"write_file", "edit_file", "delete_file", "run_command", "git_commit"}
+    lead = ROLES["tech_lead"].tools
+    assert "run_tests" in lead and not lead & {"write_file", "edit_file", "delete_file", "git_commit"}
+    assert not ROLES["security_engineer"].tools & {"write_file", "git_commit"}
+    assert {"write_file", "run_command", "git_commit"} <= ROLES["backend_engineer"].tools
+    assert all(t in REGISTRY for r in ROLES.values() for t in r.tools), "every permitted tool must exist"
+    assert "write_file" not in {s.name for s in specs_for("project_manager")}
+
+
+def test_pricing_known_unknown_and_overrides():
+    usage = Usage(input_tokens=1_000_000, output_tokens=1_000_000, cache_read_tokens=1_000_000)
+    assert pricing.estimate_cost("claude-opus-5-5", usage) == pytest.approx(4 + 20 + 0.20)
+    assert pricing.estimate_cost("claude-opus-5-5-20270101", Usage(input_tokens=1_000_000)) == pytest.approx(4.0)
+    assert pricing.estimate_cost("some-unknown-model", usage) is None, "unknown models must not get a made-up cost"
+    pricing.set_overrides({"some-unknown-model": {"input": 1, "output": 2}})
+    try:
+        assert pricing.estimate_cost("some-unknown-model", usage) == pytest.approx(1 + 2 + 0.1)
+    finally:
+        pricing.set_overrides({})
+
+
+def test_junit_and_summary_parsing():
+    xml = ('<testsuites><testsuite><testcase classname="t.a" name="ok" time="0.01"/>'
+           '<testcase classname="t.a" name="bad" time="0.02"><failure message="boom">trace</failure></testcase>'
+           '<testcase classname="t.a" name="skip"><skipped/></testcase></testsuite></testsuites>')
+    cases = parse_junit(xml)
+    assert [c["outcome"] for c in cases] == ["passed", "failed", "skipped"]
+    assert "boom" in cases[1]["message"]
+    assert parse_junit("<not xml") is None
+    assert parse_counts("==== 3 passed, 1 failed, 2 skipped in 0.5s ====") == {"total": 6, "failed": 1, "skipped": 2}
+    assert parse_counts("no summary here")["total"] is None
+
+
+def test_secrets_are_encrypted_hashed_and_redacted():
+    token = encrypt_secret("sk-live-abcdef")
+    assert "sk-live" not in token and decrypt_secret(token) == "sk-live-abcdef"
+    assert decrypt_secret("garbage") is None
+    hashed = hash_password("correct horse battery")
+    assert hashed.startswith("$argon2") and verify_password("correct horse battery", hashed)
+    assert not verify_password("wrong", hashed)
+    red = redact({"api_key": "x", "nested": {"Authorization": "Bearer y", "ok": 1}, "list": [{"password": "p"}]})
+    assert red == {"api_key": "[redacted]", "nested": {"Authorization": "[redacted]", "ok": 1},
+                   "list": [{"password": "[redacted]"}]}
+
+
+CONVERSATION = [
+    {"role": "user", "content": "do it"},
+    {"role": "assistant", "text": "ok", "tool_calls": [{"id": "c1", "name": "read_file", "input": {"path": "a"}}],
+     "native": {}},
+    {"role": "tool", "results": [{"tool_call_id": "c1", "name": "read_file", "content": "data", "is_error": False},
+                                 {"tool_call_id": "c2", "name": "x", "content": "bad", "is_error": True}],
+     "note": "two turns left"},
+]
+
+
+def test_anthropic_message_conversion_keeps_tool_results_in_one_user_turn():
+    out = AnthropicProvider._messages(CONVERSATION)
+    assert [m["role"] for m in out] == ["user", "assistant", "user"]
+    assert out[1]["content"][1] == {"type": "tool_use", "id": "c1", "name": "read_file", "input": {"path": "a"}}
+    blocks = out[2]["content"]
+    assert [b["type"] for b in blocks] == ["tool_result", "tool_result", "text"]
+    assert blocks[1]["is_error"] is True and "is_error" not in blocks[0]
+
+
+def test_anthropic_replays_native_content_unchanged():
+    native = [{"type": "thinking", "thinking": "", "signature": "sig"}, {"type": "text", "text": "hi"}]
+    out = AnthropicProvider._messages([{"role": "assistant", "text": "hi", "tool_calls": [],
+                                        "native": {"kind": "anthropic", "content": native}}])
+    assert out[0]["content"] is native
+
+
+def test_openai_message_conversion():
+    out = OpenAIProvider._messages("sys", CONVERSATION)
+    assert [m["role"] for m in out] == ["system", "user", "assistant", "tool", "tool", "user"]
+    assert out[2]["tool_calls"][0]["function"] == {"name": "read_file", "arguments": '{"path": "a"}'}
+    assert out[4]["content"].startswith("ERROR:")
