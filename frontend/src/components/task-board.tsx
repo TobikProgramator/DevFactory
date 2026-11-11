@@ -7,21 +7,24 @@ import useSWR, { useSWRConfig } from "swr";
 import { api, errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { between, dateTime, humanize, purposeLabel, roleName } from "@/lib/format";
+import { type Hue } from "@/lib/roles";
 import type { AgentRun, Task } from "@/lib/types";
 
 import { RoleIcon } from "./role-icon";
-import { Button, Empty, ErrorNote, Loading, Modal, Notice, Status, Tag } from "./ui/primitives";
+import { Button, Empty, ErrorNote, Loading, Modal, Notice, Station, Status, Tag } from "./ui/primitives";
 
-const COLUMNS: { id: string; label: string; statuses: string[] }[] = [
-  { id: "queued", label: "Queued", statuses: ["pending", "ready"] },
-  { id: "progress", label: "In progress", statuses: ["in_progress", "changes_requested"] },
-  { id: "review", label: "In review", statuses: ["in_review"] },
-  { id: "done", label: "Done", statuses: ["done"] },
-  { id: "stopped", label: "Failed or blocked", statuses: ["failed", "blocked", "cancelled"] },
+const COLUMNS: { id: string; label: string; statuses: string[]; hue: Hue }[] = [
+  { id: "queued", label: "Queued", statuses: ["pending", "ready"], hue: "blue" },
+  { id: "progress", label: "In progress", statuses: ["in_progress", "changes_requested"], hue: "cyan" },
+  { id: "review", label: "In review", statuses: ["in_review"], hue: "violet" },
+  { id: "done", label: "Done", statuses: ["done"], hue: "mint" },
+  { id: "stopped", label: "Failed or blocked", statuses: ["failed", "blocked", "cancelled"], hue: "rose" },
 ];
 
-export function TaskBoard({ tasks, projectNames }: { tasks: Task[]; projectNames?: Record<string, string> }) {
-  const [open, setOpen] = React.useState<string | null>(null);
+export function TaskBoard({ tasks, projectNames, onOpen }: { tasks: Task[]; projectNames?: Record<string, string>; onOpen?: (id: string) => void }) {
+  const [openLocal, setOpenLocal] = React.useState<string | null>(null);
+  const setOpen = onOpen ?? setOpenLocal;
+  const open = onOpen ? null : openLocal;
   if (!tasks.length) {
     return (
       <div className="panel">
@@ -38,38 +41,38 @@ export function TaskBoard({ tasks, projectNames }: { tasks: Task[]; projectNames
         {COLUMNS.map((col) => {
           const items = tasks.filter((t) => col.statuses.includes(t.status));
           return (
-            <section key={col.id} className="panel flex min-h-[120px] flex-col">
-              <header className="flex items-center justify-between border-b border-line px-3 py-2">
-                <h2 className="text-sm font-semibold">{col.label}</h2>
-                <span className="text-xs text-muted">{items.length}</span>
+            <section key={col.id} className="panel flex min-h-[120px] flex-col overflow-hidden">
+              <header className="flex items-center justify-between border-b border-line px-3 py-2.5">
+                <h2 className="flex items-center gap-2 text-sm font-semibold"><Station hue={col.hue} className="h-1.5 w-1.5 rounded-full" />{col.label}</h2>
+                <span className="font-mono text-2xs text-muted">{items.length}</span>
               </header>
               <ul className="flex flex-col gap-1.5 p-1.5">
                 {items.map((t) => (
                   <li key={t.id}>
                     <button onClick={() => setOpen(t.id)}
-                      className="w-full rounded border border-line bg-canvas px-2.5 py-2 text-left transition-colors hover:border-strong">
+                      className="w-full rounded-md border border-line bg-canvas px-2.5 py-2 text-left transition-colors duration-150 hover:border-strong">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-2xs text-muted">{t.key}</span>
+                        <span className="font-mono text-2xs font-medium text-muted">{t.key}</span>
                         <Status status={t.status} className="text-2xs" />
                       </div>
                       <p className="mt-1 line-clamp-2 text-sm text-ink">{t.title}</p>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-muted">
-                        <span className="flex items-center gap-1"><RoleIcon role={t.agent_role} className="h-3 w-3" />{roleName(t.agent_role)}</span>
+                      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-muted">
+                        <span className="flex items-center gap-1"><RoleIcon role={t.agent_role} tinted className="h-3 w-3" />{roleName(t.agent_role)}</span>
                         {t.type !== "feature" && <Tag>{t.type}</Tag>}
-                        {t.iterations > 1 && <Tag className="text-violet">attempt {t.iterations}</Tag>}
+                        {t.iterations > 1 && <Tag>attempt {t.iterations}</Tag>}
                         {t.depends_on.length > 0 && <span>after {t.depends_on.join(", ")}</span>}
                       </div>
                       {projectNames?.[t.project_id] && <p className="mt-1 truncate text-2xs text-faint">{projectNames[t.project_id]}</p>}
                     </button>
                   </li>
                 ))}
-                {!items.length && <li className="px-2 py-3 text-xs text-faint">Nothing here.</li>}
+                {!items.length && <li className="rounded-md border border-dashed border-line px-2 py-3 text-center text-xs text-faint">Nothing here</li>}
               </ul>
             </section>
           );
         })}
       </div>
-      <TaskDetail taskId={open} onClose={() => setOpen(null)} />
+      {!onOpen && <TaskDetail taskId={open} onClose={() => setOpenLocal(null)} />}
     </>
   );
 }
@@ -80,7 +83,7 @@ type TaskDetailData = {
     issues: { file?: string; problem: string; required_change: string }[]; diff_stat: string }[];
 };
 
-function TaskDetail({ taskId, onClose }: { taskId: string | null; onClose: () => void }) {
+export function TaskDetail({ taskId, onClose }: { taskId: string | null; onClose: () => void }) {
   const { data, error } = useSWR<TaskDetailData>(taskId ? `/tasks/${taskId}` : null);
   const { mutate } = useSWRConfig();
   const [busy, setBusy] = React.useState(false);
@@ -110,7 +113,7 @@ function TaskDetail({ taskId, onClose }: { taskId: string | null; onClose: () =>
         <div className="space-y-4 text-sm">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
             <Status status={t.status} />
-            <span className="flex items-center gap-1"><RoleIcon role={t.agent_role} className="h-3 w-3" />{roleName(t.agent_role)}</span>
+            <span className="flex items-center gap-1"><RoleIcon role={t.agent_role} tinted className="h-3 w-3" />{roleName(t.agent_role)}</span>
             <span>Complexity {t.complexity}</span>
             <span>{humanize(t.type)}</span>
             {t.branch && <span className="font-mono">{t.branch}</span>}
@@ -118,7 +121,7 @@ function TaskDetail({ taskId, onClose }: { taskId: string | null; onClose: () =>
             {t.started_at && <span>Worked {between(t.started_at, t.finished_at)}</span>}
           </div>
           {(t.status === "failed" || t.status === "blocked") && (
-            <Notice tone="coral">
+            <Notice tone="rose">
               <p>{t.error || "This task did not complete."}</p>
               <Button size="sm" className="mt-2" busy={busy} onClick={retry}>Give it a fresh retry budget</Button>
             </Notice>
@@ -174,7 +177,7 @@ function TaskDetail({ taskId, onClose }: { taskId: string | null; onClose: () =>
                   <li key={r.id}>
                     <Link href={`/runs/${r.id}`} className={cn("row-hover flex items-center justify-between gap-3 px-3 py-1.5")}>
                       <span className="flex items-center gap-2">
-                        <RoleIcon role={r.agent_role} className="h-3.5 w-3.5 text-muted" />
+                        <RoleIcon role={r.agent_role} tinted className="h-3.5 w-3.5" />
                         {roleName(r.agent_role)} <span className="text-muted">{purposeLabel(r.purpose).toLowerCase()}</span>
                       </span>
                       <span className="flex items-center gap-3 text-xs text-muted">

@@ -57,7 +57,7 @@ export function WorkflowControls({ project, size = "md" }: { project: ProjectSum
           </Button>
         )}
       </div>
-      {error && <Notice tone="coral" className="max-w-md">{error}</Notice>}
+      {error && <Notice tone="rose" className="max-w-md">{error}</Notice>}
       <Modal open={confirmCancel} onOpenChange={setConfirmCancel} title="Cancel this workflow?"
         description="Agents stop at their next step. Code already merged stays in the repository, but the workflow cannot be resumed afterwards.">
         <div className="flex justify-end gap-2">

@@ -8,7 +8,7 @@ export default function GitPage() {
   const { projects, project, projectId, select, loading } = useProjectPick();
   return (
     <>
-      <PageHeader title="Git & changes" description="Each project is a real Git repository. Agents commit on their own task branches; the Tech Lead reviews every branch before it is merged into main."
+      <PageHeader title="Commits & reviews" description="Each project is a real Git repository. Agents commit on their own task branches; the Tech Lead reviews every branch before it is merged into main."
         actions={<ProjectPicker projects={projects} value={projectId} onChange={select} />} />
       {loading && <Loading />}
       {projects && !projects.length && <NoProjects />}

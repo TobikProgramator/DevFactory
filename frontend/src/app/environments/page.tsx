@@ -42,15 +42,15 @@ export default function EnvironmentsPage() {
   const image = data.runner.sandbox_image;
   return (
     <>
-      <PageHeader title="Execution environments" description="Generated code only ever runs in these containers, inside a separate Docker daemon that has no access to the host's Docker socket, files or credentials." />
-      {!data.runner.reachable && <Notice tone="coral" className="mb-4">The execution service is not reachable: {data.runner.error}. Check that the runner and dind containers are up.</Notice>}
+      <PageHeader title="Environments" description="Generated code only ever runs in these containers, inside a separate Docker daemon that has no access to the host's Docker socket, files or credentials." />
+      {!data.runner.reachable && <Notice tone="rose" className="mb-4">The execution service is not reachable: {data.runner.error}. Check that the runner and dind containers are up.</Notice>}
       {image && image.status !== "ready" && (
-        <Notice tone={image.status === "error" ? "coral" : "amber"} className="mb-4">
+        <Notice tone={image.status === "error" ? "rose" : "amber"} className="mb-4">
           Sandbox image is {image.status.replace(/_/g, " ")}. {image.detail} Agents can run commands once it is ready.
         </Notice>
       )}
       <StatStrip>
-        <Stat label="Running containers" value={live.length} t={live.length ? "amber" : undefined} />
+        <Stat label="Running containers" value={live.length} t={live.length ? "cyan" : undefined} />
         <Stat label="Sandboxes" value={live.filter((e) => e.kind === "sandbox").length} sub="one per active branch" />
         <Stat label="Previews" value={live.filter((e) => e.kind === "preview").length} sub="published on localhost only" />
         <Stat label="Project databases" value={live.filter((e) => e.kind === "service").length} />
@@ -72,12 +72,12 @@ export default function EnvironmentsPage() {
                 <tr key={e.container} className="border-b border-line/60 last:border-0">
                   <td className="td"><span className="font-mono text-xs">{e.container}</span>{e.worktree && <span className="block text-2xs text-faint">branch worktree: {e.worktree}</span>}</td>
                   <td className="td">{e.project_id ? <Link className="hover:underline" href={`/projects/${e.project_id}`}>{e.project_name ?? "deleted project"}</Link> : "–"}</td>
-                  <td className="td"><Tag>{e.kind}</Tag>{e.host_port && <a className="ml-2 text-xs text-sky underline" href={`http://localhost:${e.host_port}`} target="_blank" rel="noreferrer">:{e.host_port}</a>}</td>
+                  <td className="td"><Tag>{e.kind}</Tag>{e.host_port && <a className="ml-2 font-mono text-xs text-ink underline decoration-faint hover:decoration-ink" href={`http://localhost:${e.host_port}`} target="_blank" rel="noreferrer">:{e.host_port}</a>}</td>
                   <td className="td"><Status status={e.state === "running" ? "running" : e.state} label={e.state === "running" ? e.status : e.state} /></td>
                   <td className="td font-mono text-xs text-muted">{e.stats ? `${e.stats.cpu} / ${e.stats.memory}` : "–"}</td>
                   <td className="td text-xs text-muted">{e.limits ? `${e.limits.cpus} CPU, ${e.limits.memory_mb} MB` : "–"}</td>
-                  <td className="td text-right">{e.exec_count || "–"}</td>
-                  <td className="td text-right text-muted">{e.exec_seconds ? duration(e.exec_seconds) : "–"}</td>
+                  <td className="td text-right font-mono text-xs">{e.exec_count || "–"}</td>
+                  <td className="td text-right font-mono text-xs text-muted">{e.exec_seconds ? duration(e.exec_seconds) : "–"}</td>
                   <td className="td whitespace-nowrap text-muted">{e.last_used_at ? timeAgo(e.last_used_at) : "–"}</td>
                   <td className="td text-right">
                     {e.state !== "removed" && e.kind !== "service" && (

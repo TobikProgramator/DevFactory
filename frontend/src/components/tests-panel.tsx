@@ -8,6 +8,7 @@ import { cn } from "@/lib/cn";
 import { dateTime, duration, roleName } from "@/lib/format";
 import type { TestExecution } from "@/lib/types";
 
+import { RoleIcon } from "./role-icon";
 import { Button, Empty, ErrorNote, Loading, Modal, Notice, Pre, Stat, StatStrip, Status, Tag } from "./ui/primitives";
 
 type Detail = { execution: TestExecution; results: { name: string; classname: string | null; outcome: string; duration_ms: number; message: string | null }[] };
@@ -44,9 +45,9 @@ export function TestsPanel({ projectId, projectNames, canRun }: { projectId?: st
     <div className="space-y-4">
       <StatStrip>
         <Stat label="Platform verification" value={verification.length ? (verified ? "Passing" : "Failing") : "Not run"}
-          t={verification.length ? (verified ? "teal" : "coral") : undefined} sub="latest result per manifest command" />
+          t={verification.length ? (verified ? "mint" : "rose") : undefined} sub="latest result per manifest command" />
         <Stat label="Recorded executions" value={data.length} sub={`${data.filter((t) => t.passed).length} passed`} />
-        <Stat label="Failed executions" value={data.filter((t) => !t.passed).length} t={data.some((t) => !t.passed) ? "coral" : undefined} />
+        <Stat label="Failed executions" value={data.filter((t) => !t.passed).length} t={data.some((t) => !t.passed) ? "rose" : undefined} />
         <Stat label="Test runs" value={tests.length} sub={`${tests.reduce((n, t) => n + (t.total ?? 0), 0)} test cases executed`} />
         <Stat label="Browser checks" value={data.filter((t) => t.kind === "browser").length} sub="headless Chromium" />
         <Stat label="Builds and setup" value={data.filter((t) => t.kind === "build" || t.kind === "setup").length} />
@@ -57,7 +58,7 @@ export function TestsPanel({ projectId, projectNames, canRun }: { projectId?: st
           <span className="text-xs text-muted">Runs the setup, test and build commands from the project&apos;s devfactory.json in the sandbox.</span>
         </div>
       )}
-      {note && <Notice tone={note.ok ? "teal" : "coral"}>{note.text}</Notice>}
+      {note && <Notice tone={note.ok ? "mint" : "rose"}>{note.text}</Notice>}
       <div className="panel overflow-x-auto">
         {!data.length ? (
           <Empty title="No test runs recorded">Every test, build and browser check that an agent or the platform runs in the sandbox is recorded here with its real output.</Empty>
@@ -72,14 +73,14 @@ export function TestsPanel({ projectId, projectNames, canRun }: { projectId?: st
                 <tr key={t.id} onClick={() => setOpen(t.id)} className="row-hover cursor-pointer border-b border-line/60 last:border-0">
                   <td className="td"><Status status={t.passed ? "passed" : "failed"} /></td>
                   <td className="td max-w-[380px]">
-                    <button className="block max-w-full truncate text-left font-mono text-xs hover:underline">{t.command}</button>
+                    <button className="block max-w-full truncate text-left font-mono text-xs hover:underline"><span className="text-faint">$</span> {t.command}</button>
                     {projectNames?.[t.project_id] && <span className="text-2xs text-faint">{projectNames[t.project_id]} · {t.worktree}</span>}
                   </td>
                   <td className="td"><Tag>{t.kind}</Tag></td>
-                  <td className="td text-muted">{t.trigger === "platform" ? "Platform" : roleName(String(t.data.agent_role ?? "user"))}</td>
-                  <td className="td text-right">{t.total ?? <span className="text-faint">–</span>}</td>
-                  <td className={cn("td text-right", t.failed ? "text-coral" : "text-muted")}>{t.failed ?? <span className="text-faint">–</span>}</td>
-                  <td className="td text-right text-muted">{duration(t.duration_ms / 1000)}</td>
+                  <td className="td text-muted">{t.trigger === "platform" ? "Platform" : <span className="flex items-center gap-1.5"><RoleIcon role={String(t.data.agent_role ?? "user")} tinted className="h-3.5 w-3.5" />{roleName(String(t.data.agent_role ?? "user"))}</span>}</td>
+                  <td className="td text-right font-mono text-xs">{t.total ?? <span className="text-faint">–</span>}</td>
+                  <td className={cn("td text-right font-mono text-xs", t.failed ? "font-semibold text-rose" : "text-muted")}>{t.failed ?? <span className="text-faint">–</span>}</td>
+                  <td className="td text-right font-mono text-xs text-muted">{duration(t.duration_ms / 1000)}</td>
                   <td className="td whitespace-nowrap text-muted">{dateTime(t.created_at)}</td>
                 </tr>
               ))}
@@ -121,7 +122,7 @@ function TestDetail({ id, onClose }: { id: string | null; onClose: () => void })
                     <span className="truncate font-mono text-xs">{r.classname ? `${r.classname}::` : ""}{r.name}</span>
                     <Status status={r.outcome === "error" ? "failed" : r.outcome === "skipped" ? "pending" : r.outcome} label={r.outcome} />
                   </div>
-                  {r.message && <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap font-mono text-2xs text-coral/90">{r.message}</pre>}
+                  {r.message && <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap font-mono text-2xs text-rose/90">{r.message}</pre>}
                 </li>
               ))}
             </ul>

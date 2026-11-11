@@ -42,7 +42,7 @@ export function PreviewPanel({ projectId }: { projectId: string }) {
           <Status status={running ? "running" : data.status === "absent" ? "idle" : data.status} label={running ? "Running" : data.status === "absent" ? "Not running" : data.status} />
           {data.manifest && <span className="font-mono text-xs text-muted">{data.manifest.command} (port {data.manifest.port})</span>}
           {running && data.url && (
-            <a href={data.url} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-sky underline underline-offset-2">
+            <a href={data.url} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-ink underline decoration-faint hover:decoration-ink">
               {data.url} <ExternalLink className="h-3 w-3" aria-hidden />
             </a>
           )}
@@ -57,11 +57,11 @@ export function PreviewPanel({ projectId }: { projectId: string }) {
       </div>
       {err && <ErrorNote error={err} />}
       {data.manifest_problem && (
-        <Notice tone="sky">
+        <Notice tone="blue">
           No preview is available yet: {data.manifest_problem} The DevOps Engineer writes this manifest during implementation.
         </Notice>
       )}
-      {data.status === "exited" && <Notice tone="coral">The preview process exited with code {data.exit_code}. Its output is below.</Notice>}
+      {data.status === "exited" && <Notice tone="rose">The preview process exited with code {data.exit_code}. Its output is below.</Notice>}
       {running && data.url ? (
         <iframe key={frame} title="Application preview" src={data.url} sandbox="allow-scripts allow-forms allow-same-origin"
           className="h-[calc(100vh-330px)] min-h-[420px] w-full rounded-md border border-line bg-white" />

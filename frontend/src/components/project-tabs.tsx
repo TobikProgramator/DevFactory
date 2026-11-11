@@ -5,65 +5,17 @@ import * as React from "react";
 import useSWR, { useSWRConfig } from "swr";
 
 import { api, errorMessage } from "@/lib/api";
-import { cost, dateTime, duration, humanize, roleName, tokens } from "@/lib/format";
-import { PHASE_LABEL } from "@/lib/status";
-import type { EventItem, ProjectConfig, ProjectDetail, Workflow } from "@/lib/types";
+import { dateTime, duration, roleName } from "@/lib/format";
+import type { EventItem, ProjectConfig, ProjectDetail } from "@/lib/types";
 
 import { ActivityFeed, useFeed } from "./activity-feed";
-import { Markdown } from "./markdown";
 import { RoleIcon } from "./role-icon";
-import { Button, Empty, ErrorNote, Field, Loading, Modal, Notice, Panel, Stat, StatStrip, Status, Tabs, Tag } from "./ui/primitives";
+import { Button, Empty, ErrorNote, Field, Loading, Modal, Notice, Panel, Status, Tabs, Tag } from "./ui/primitives";
 
-type Artifact = { id: string; kind: string; title: string; content: string; path: string | null; created_by_role: string | null; version: number; created_at: string };
-type WorkflowData = { workflow: Workflow | null; checkpoints: { seq: number; phase: string; note: string; created_at: string }[]; is_running: boolean };
+export type Artifact = { id: string; kind: string; title: string; content: string; path: string | null; created_by_role: string | null; version: number; created_at: string };
 type ToolRow = { id: string; agent_role: string; tool: string; input: Record<string, unknown>; output_summary: string; status: string; duration_ms: number; created_at: string };
 
-export function OverviewTab({ project }: { project: ProjectDetail }) {
-  const { data: wf } = useSWR<WorkflowData>(`/projects/${project.id}/workflow`);
-  const { data: history } = useSWR<EventItem[]>(`/projects/${project.id}/events?limit=150`);
-  const feed = useFeed(history, project.id, 150);
-  const w = project.workflow_detail;
-  const verification = w?.state?.last_verification as { passed?: boolean } | undefined;
-  return (
-    <div className="space-y-4">
-      {w?.status === "paused" && <Notice tone="sky"><strong className="font-medium">Paused.</strong> {w.pause_reason} Resume continues from the last checkpoint.</Notice>}
-      {w?.status === "interrupted" && <Notice tone="sky"><strong className="font-medium">Interrupted.</strong> {w.pause_reason} Unfinished tasks were returned to the queue; resume to continue.</Notice>}
-      {w?.status === "failed" && <Notice tone="coral"><strong className="font-medium">Workflow failed.</strong> {w.error}</Notice>}
-      {project.status === "needs_attention" && <Notice tone="coral">The pipeline finished, but the project was not marked ready. See the delivery summary under Architecture &amp; docs for the open issues.</Notice>}
-      {project.status === "delivered" && <Notice tone="teal">Delivered. Platform verification passed and the Tech Lead approved the handover.</Notice>}
-      <StatStrip>
-        <Stat label="Phase" value={w ? PHASE_LABEL[w.phase] ?? w.phase : "Not started"} sub={w ? humanize(project.is_running ? "running" : w.status) : "Start the workflow to begin"} />
-        <Stat label="Tasks done" value={`${project.tasks.done}/${project.tasks.total}`} sub={`${project.tasks.active} in flight`} />
-        <Stat label="Failed or blocked" value={project.tasks.failed} t={project.tasks.failed ? "coral" : undefined} />
-        <Stat label="Verification on main" value={verification ? (verification.passed ? "Passing" : "Failing") : "Not run"} t={verification ? (verification.passed ? "teal" : "coral") : undefined}
-          sub={w ? `${w.repair_iteration} repair round${w.repair_iteration === 1 ? "" : "s"} used` : undefined} />
-        <Stat label="Tokens" value={project.usage.requests ? tokens(project.usage.tokens) : "–"} sub={`${project.usage.requests} model calls`} />
-        <Stat label="Estimated cost" value={project.usage.requests ? cost(project.usage.cost_usd) : "–"}
-          sub={project.config?.budget_usd != null ? `budget $${project.config.budget_usd.toFixed(2)}` : "no dollar budget set"} />
-      </StatStrip>
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
-        <Panel title="Live activity" bodyClass="max-h-[560px] overflow-y-auto"><ActivityFeed events={feed} /></Panel>
-        <div className="space-y-4">
-          <Panel title="Checkpoints" bodyClass="max-h-[260px] overflow-y-auto">
-            {wf?.checkpoints.length ? (
-              <ol className="divide-y divide-line/60">
-                {wf.checkpoints.map((c) => (
-                  <li key={c.seq} className="flex items-center justify-between gap-3 px-3 py-1.5 text-sm">
-                    <span className="truncate">{c.note}</span>
-                    <span className="whitespace-nowrap text-2xs text-faint">{dateTime(c.created_at)}</span>
-                  </li>
-                ))}
-              </ol>
-            ) : <Empty title="No checkpoints yet">The workflow saves a checkpoint after every phase and verification, and resumes from the latest one after a restart.</Empty>}
-          </Panel>
-          {project.config && <ConfigPanel projectId={project.id} config={project.config} />}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ConfigPanel({ projectId, config }: { projectId: string; config: ProjectConfig }) {
+export function ConfigPanel({ projectId, config }: { projectId: string; config: ProjectConfig }) {
   const { mutate } = useSWRConfig();
   const [edit, setEdit] = React.useState(false);
   const [form, setForm] = React.useState({ ...config, budget_usd: config.budget_usd?.toString() ?? "", budget_tokens: config.budget_tokens?.toString() ?? "" });
@@ -145,70 +97,29 @@ function ConfigPanel({ projectId, config }: { projectId: string; config: Project
   );
 }
 
-const DOC_LABEL: Record<string, string> = {
+export const DOC_LABEL: Record<string, string> = {
   prd: "Product requirements", architecture: "Architecture", design_spec: "UI/UX specification", plan: "Implementation plan",
   security_report: "Security report", test_report: "Test report", delivery_summary: "Delivery summary",
 };
 
-export function RequirementsTab({ project }: { project: ProjectDetail }) {
-  const { data } = useSWR<Artifact[]>(`/projects/${project.id}/artifacts`);
-  const prd = data?.find((a) => a.kind === "prd");
-  const kinds: Record<string, string> = { requirements: "Requirements", tech_stack: "Preferred technology stack", design_reference: "Design references", constraints: "Constraints" };
-  return (
-    <div className="grid gap-4 xl:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
-      <Panel title="What you asked for" bodyClass="space-y-4 p-4">
-        <div><h3 className="label">Description</h3><p className="whitespace-pre-wrap text-sm">{project.description}</p></div>
-        {project.requirements.map((r) => (
-          <div key={r.id}><h3 className="label">{kinds[r.kind] ?? humanize(r.kind)}</h3><p className="whitespace-pre-wrap text-sm">{r.content}</p></div>
-        ))}
-      </Panel>
-      <Panel title="Product requirements document" actions={prd && <DocMeta doc={prd} />} bodyClass="p-4">
-        {!data ? <Loading /> : prd ? <Markdown>{prd.content}</Markdown>
-          : <Empty title="Not written yet">The Project Manager writes the PRD, with user stories and acceptance criteria, as the first step of the workflow.</Empty>}
-      </Panel>
-    </div>
-  );
-}
-
-function DocMeta({ doc }: { doc: Artifact }) {
+export function DocMeta({ doc }: { doc: Artifact }) {
   return (
     <span className="flex items-center gap-2 text-xs text-muted">
-      <RoleIcon role={doc.created_by_role} className="h-3 w-3" />{roleName(doc.created_by_role)}
+      <RoleIcon role={doc.created_by_role} tinted className="h-3 w-3" />{roleName(doc.created_by_role)}
       <Tag>v{doc.version}</Tag>{doc.path && <span className="font-mono">{doc.path}</span>}
     </span>
   );
 }
 
-export function DocsTab({ projectId }: { projectId: string }) {
-  const { data, error } = useSWR<Artifact[]>(`/projects/${projectId}/artifacts`);
-  const order = ["architecture", "design_spec", "plan", "security_report", "test_report", "delivery_summary"];
-  const docs = order.map((k) => data?.find((a) => a.kind === k)).filter((d): d is Artifact => !!d);
-  const [kind, setKind] = React.useState<string>("architecture");
-  if (error) return <ErrorNote error={error} />;
-  if (!data) return <Loading />;
-  if (!docs.length) {
-    return <div className="panel"><Empty title="No documents yet">The Architect, the UI/UX Designer and the Tech Lead write the architecture, design specification and implementation plan before any code is written. Later phases add the security report, test report and delivery summary.</Empty></div>;
-  }
-  const doc = docs.find((d) => d.kind === kind) ?? docs[0];
-  return (
-    <div className="panel">
-      <div className="flex items-center justify-between gap-3 pr-3">
-        <Tabs tabs={docs.map((d) => ({ id: d.kind, label: DOC_LABEL[d.kind] ?? d.title }))} value={doc.kind} onChange={setKind} />
-        <DocMeta doc={doc} />
-      </div>
-      <div className="p-5"><Markdown>{doc.content}</Markdown></div>
-    </div>
-  );
-}
-
-export function LogsTab({ projectId }: { projectId: string }) {
-  const [view, setView] = React.useState<"events" | "tools">("events");
+export function LogsTab({ projectId, only }: { projectId: string; only?: "events" | "tools" }) {
+  const [picked, setView] = React.useState<"events" | "tools">("events");
+  const view = only ?? picked;
   const { data: history } = useSWR<EventItem[]>(`/projects/${projectId}/events?limit=600`);
   const { data: tools } = useSWR<ToolRow[]>(view === "tools" ? `/tool-executions?project_id=${projectId}&limit=400` : null);
   const feed = useFeed(history, projectId, 600);
   return (
     <div className="panel">
-      <Tabs tabs={[{ id: "events", label: "Activity log", count: feed.length }, { id: "tools", label: "Tool audit log" }]} value={view} onChange={setView} />
+      {!only && <Tabs tabs={[{ id: "events", label: "Activity log", count: feed.length }, { id: "tools", label: "Tool audit log" }]} value={view} onChange={setView} />}
       {view === "events" ? <div className="max-h-[calc(100vh-290px)] overflow-y-auto"><ActivityFeed events={feed} /></div>
         : !tools ? <Loading /> : !tools.length ? <Empty title="No tool calls yet">Every tool an agent invokes is recorded here, including calls the permission system denied.</Empty> : (
           <div className="max-h-[calc(100vh-290px)] overflow-auto">
@@ -219,12 +130,12 @@ export function LogsTab({ projectId }: { projectId: string }) {
               <tbody>
                 {tools.map((t) => (
                   <tr key={t.id} className="border-b border-line/60 last:border-0">
-                    <td className="td whitespace-nowrap text-2xs text-faint">{dateTime(t.created_at)}</td>
-                    <td className="td whitespace-nowrap">{roleName(t.agent_role)}</td>
+                    <td className="td whitespace-nowrap font-mono text-2xs text-faint">{dateTime(t.created_at)}</td>
+                    <td className="td whitespace-nowrap"><span className="flex items-center gap-1.5"><RoleIcon role={t.agent_role} tinted className="h-3.5 w-3.5" />{roleName(t.agent_role)}</span></td>
                     <td className="td font-mono text-xs">{t.tool}</td>
                     <td className="td max-w-[320px]"><span className="block truncate font-mono text-2xs text-muted" title={JSON.stringify(t.input)}>{String(t.input.path ?? t.input.command ?? t.input.pattern ?? t.input.name ?? JSON.stringify(t.input))}</span></td>
                     <td className="td"><Status status={t.status} /></td>
-                    <td className="td text-right text-muted">{duration(t.duration_ms / 1000)}</td>
+                    <td className="td text-right font-mono text-xs text-muted">{duration(t.duration_ms / 1000)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -235,7 +146,7 @@ export function LogsTab({ projectId }: { projectId: string }) {
   );
 }
 
-export function DeleteProject({ project }: { project: ProjectDetail }) {
+export function DeleteProject({ project, variant = "ghost" }: { project: ProjectDetail; variant?: "ghost" | "danger" }) {
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
   const [confirm, setConfirm] = React.useState("");
@@ -254,7 +165,7 @@ export function DeleteProject({ project }: { project: ProjectDetail }) {
   }
   return (
     <>
-      <Button variant="ghost" size="sm" onClick={() => { setConfirm(""); setError(null); setOpen(true); }}>Delete project</Button>
+      <Button variant={variant} size="sm" onClick={() => { setConfirm(""); setError(null); setOpen(true); }}>Delete project</Button>
       <Modal open={open} onOpenChange={setOpen} title="Delete this project?"
         description="This permanently removes the repository, every sandbox container and volume, and all recorded history for this project.">
         <Field label={`Type the project name (${project.name}) to confirm`}><input className="field" value={confirm} onChange={(e) => setConfirm(e.target.value)} /></Field>
@@ -264,6 +175,19 @@ export function DeleteProject({ project }: { project: ProjectDetail }) {
           <Button variant="danger" busy={busy} disabled={confirm !== project.name} onClick={remove}>Delete project</Button>
         </div>
       </Modal>
+    </>
+  );
+}
+
+export function ProjectNotices({ project }: { project: ProjectDetail }) {
+  const w = project.workflow_detail;
+  return (
+    <>
+      {w?.status === "paused" && <Notice tone="amber"><strong className="font-medium">Paused.</strong> {w.pause_reason} Resume continues from the last checkpoint.</Notice>}
+      {w?.status === "interrupted" && <Notice tone="amber"><strong className="font-medium">Interrupted.</strong> {w.pause_reason} Unfinished tasks were returned to the queue; resume to continue.</Notice>}
+      {w?.status === "failed" && <Notice tone="rose"><strong className="font-medium">Workflow failed.</strong> {w.error}</Notice>}
+      {project.status === "needs_attention" && <Notice tone="rose">The pipeline finished, but the project was not marked ready. See the delivery summary under Architecture &amp; docs for the open issues.</Notice>}
+      {project.status === "delivered" && <Notice tone="mint">Delivered. Platform verification passed and the Tech Lead approved the handover.</Notice>}
     </>
   );
 }

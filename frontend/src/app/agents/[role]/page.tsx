@@ -6,14 +6,14 @@ import * as React from "react";
 import useSWR, { useSWRConfig } from "swr";
 
 import { RoleBadge } from "@/components/role-icon";
-import { Button, Empty, ErrorNote, Field, Loading, Notice, Panel, Pre, Stat, StatStrip, Status, Tag } from "@/components/ui/primitives";
+import { Button, Empty, ErrorNote, Field, Loading, Notice, Panel, Pre, Status, Tag } from "@/components/ui/primitives";
 import { api, errorMessage } from "@/lib/api";
-import { between, cost, dateTime, duration, purposeLabel, tokens } from "@/lib/format";
-import type { AgentConfig, AgentRun, Provider } from "@/lib/types";
+import { between, cost, dateTime, duration, humanize, purposeLabel, timeAgo, tokens } from "@/lib/format";
+import type { AgentConfig, AgentRun, ProjectSummary, Provider } from "@/lib/types";
 
 type AgentDetail = {
   role: string; name: string; description: string; tools: string[]; can_install: boolean; builder: boolean; system_prompt: string;
-  config: AgentConfig; runs: AgentRun[]; tokens: number; cost_usd: number | null; requests: number; seconds: number;
+  config: AgentConfig; runs: AgentRun[] | number; run_count?: number; tokens: number; cost_usd: number | null; requests: number; seconds: number;
 };
 
 export default function AgentPage() {
@@ -21,61 +21,101 @@ export default function AgentPage() {
   const projectId = useSearchParams().get("project");
   const q = projectId && projectId !== "all" ? `?project_id=${projectId}` : "";
   const { data, error } = useSWR<AgentDetail>(`/agents/${role}${q}`, { refreshInterval: 6000 });
+  const { data: projects } = useSWR<ProjectSummary[]>("/projects");
   if (error) return <ErrorNote error={error} />;
   if (!data) return <Loading />;
+  // Older backends sent the run count under "runs" instead of the run list; treat that as "no list available".
+  const runs = Array.isArray(data.runs) ? data.runs : [];
+  const runCount = data.run_count ?? (typeof data.runs === "number" ? data.runs : runs.length);
+  const live = runs.some((r) => r.status === "running");
+  const current = runs.find((r) => r.status === "running");
+  const projectIds = [...new Set(runs.map((r) => r.project_id))];
+  const names = Object.fromEntries((projects ?? []).map((p) => [p.id, p.name]));
+  const maxRunTokens = Math.max(1, ...runs.map((r) => r.input_tokens + r.output_tokens));
   return (
-    <>
-      <p className="text-xs text-muted"><Link href="/agents" className="hover:text-ink hover:underline">Agent workforce</Link> / {data.role}</p>
-      <div className="mb-4 mt-1 flex items-center gap-3">
-        <RoleBadge role={data.role} />
+    <div className="grid gap-8 lg:grid-cols-[264px_minmax(0,1fr)]">
+      <aside className="min-w-0 space-y-5">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">{data.name}</h1>
-          <p className="max-w-[90ch] text-sm text-muted">{data.description}</p>
+          <RoleBadge role={data.role} size="xl" active={live} />
+          <h1 className="mt-4 font-display text-2xl font-semibold tracking-[-0.02em]">{data.name}</h1>
+          <p className="font-mono text-sm text-faint">{data.role}</p>
+          <p className="mt-3 text-sm text-ink/85">{data.description}</p>
+          <div className="mt-3"><Status status={live ? "running" : "idle"} label={live ? `Working: ${current ? purposeLabel(current.purpose) : "busy"}` : "Idle"} /></div>
         </div>
-      </div>
-      <StatStrip>
-        <Stat label="Runs" value={data.runs.length >= 50 ? "50+" : data.runs.length} />
-        <Stat label="Model calls" value={data.requests} />
-        <Stat label="Tokens" value={data.requests ? tokens(data.tokens) : "–"} />
-        <Stat label="Estimated cost" value={data.requests ? cost(data.cost_usd) : "–"} />
-        <Stat label="Working time" value={data.seconds ? duration(data.seconds) : "–"} />
-        <Stat label="Can assign tasks to" value={data.builder ? "Yes" : "No"} sub={data.can_install ? "may install packages" : "no network access"} />
-      </StatStrip>
-      <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1fr)_400px]">
-        <div className="min-w-0 space-y-4">
-          <Panel title="Activity">
-            {data.runs.length ? (
-              <ul className="divide-y divide-line/60">
-                {data.runs.map((r) => (
+        <dl className="space-y-1.5 border-t border-line pt-4 text-sm">
+          <ProfileRow k="Model" v={<span className="font-mono text-xs">{data.config.model || "provider default"}</span>} />
+          <ProfileRow k="Runs" v={<span className="font-mono">{runCount}</span>} />
+          <ProfileRow k="Model calls" v={<span className="font-mono">{data.requests}</span>} />
+          <ProfileRow k="Tokens" v={<span className="font-mono">{data.requests ? tokens(data.tokens) : "–"}</span>} />
+          <ProfileRow k="Estimated cost" v={<span className="font-mono">{data.requests ? cost(data.cost_usd) : "–"}</span>} />
+          <ProfileRow k="Working time" v={<span className="font-mono">{data.seconds ? duration(data.seconds) : "–"}</span>} />
+          <ProfileRow k="Builds code" v={data.builder ? "Yes" : "No"} />
+          <ProfileRow k="Network" v={data.can_install ? "Package installs" : "None"} />
+        </dl>
+        {projectIds.length > 0 && (
+          <div className="border-t border-line pt-4">
+            <p className="mb-2 text-sm font-semibold">Projects</p>
+            <ul className="space-y-1">
+              {projectIds.map((id) => (
+                <li key={id}><Link href={`/projects/${id}`} className="block truncate text-sm text-violet hover:underline">{names[id] ?? "Deleted project"}</Link></li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <div className="border-t border-line pt-4">
+          <p className="mb-1 text-sm font-semibold">Permitted tools</p>
+          <p className="mb-2 text-xs text-muted">Enforced on the server for every call; anything else is denied and logged.</p>
+          <div className="flex flex-wrap gap-1.5">{data.tools.map((t) => <Tag key={t} className="font-mono">{t}</Tag>)}</div>
+        </div>
+      </aside>
+
+      <div className="min-w-0 space-y-5">
+        <p className="text-xs text-muted"><Link href="/agents" className="hover:text-ink hover:underline">Agents</Link> / <span className="font-mono">{data.role}</span></p>
+        <Panel title={`Recent executions${runs.length >= 50 ? " (latest 50)" : ""}`}>
+          {runs.length ? (
+            <ul className="divide-y divide-line/60">
+              {runs.map((r) => {
+                const tk = r.input_tokens + r.output_tokens;
+                return (
                   <li key={r.id}>
-                    <Link href={`/runs/${r.id}`} className="row-hover grid grid-cols-[110px_minmax(0,1fr)_auto_auto_auto] items-center gap-3 px-3 py-2 text-sm">
-                      <Status status={r.status === "running" ? r.activity : r.status} />
-                      <span className="min-w-0"><span className="block truncate">{purposeLabel(r.purpose)}{r.error && <span className="text-coral"> · {r.error}</span>}</span>
-                        <span className="block truncate font-mono text-2xs text-muted">{r.model} via {r.provider}</span></span>
-                      <span className="text-xs text-muted">{r.turns} calls · {tokens(r.input_tokens + r.output_tokens)}</span>
-                      <span className="text-xs text-muted">{between(r.created_at, r.finished_at)}</span>
-                      <span className="whitespace-nowrap text-2xs text-faint">{dateTime(r.created_at)}</span>
+                    <Link href={`/runs/${r.id}`} className="row-hover grid grid-cols-[110px_minmax(0,1fr)_140px_auto] items-center gap-3 px-3.5 py-2 text-sm max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-y-1">
+                      <Status status={r.status === "running" ? r.activity : r.status === "completed" ? "idle" : r.status} label={r.status === "running" ? undefined : humanize(r.status)} />
+                      <span className="min-w-0">
+                        <span className="block truncate">{purposeLabel(r.purpose)}{r.error && <span className="text-rose"> · {r.error}</span>}</span>
+                        <span className="block truncate text-2xs text-muted">{names[r.project_id] ?? ""} · <span className="font-mono">{r.model}</span></span>
+                      </span>
+                      <span className="flex items-center gap-2 max-md:hidden" title={`${tk.toLocaleString()} tokens in ${r.turns} calls`}>
+                        <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-raised"><span className="block h-full rounded-full bg-muted/55" style={{ width: `${Math.max(3, (tk / maxRunTokens) * 100)}%` }} /></span>
+                        <span className="w-11 text-right font-mono text-xs text-muted">{tokens(tk)}</span>
+                      </span>
+                      <span className="text-right">
+                        <span className="block font-mono text-xs text-muted">{between(r.created_at, r.finished_at)}</span>
+                        <span className="block text-2xs text-faint" title={dateTime(r.created_at)}>{timeAgo(r.created_at)}</span>
+                      </span>
                     </Link>
                   </li>
-                ))}
-              </ul>
-            ) : <Empty title="No runs yet">This agent has not been called. Its runs appear here with every model call and tool execution once a workflow reaches its phase.</Empty>}
-          </Panel>
-          <Panel title="System prompt" bodyClass="p-3">
+                );
+              })}
+            </ul>
+          ) : <Empty title="No runs yet">This agent has not been called. Its runs appear here with every model call and tool execution once a workflow reaches its phase.</Empty>}
+        </Panel>
+        <ConfigForm role={data.role} config={data.config} query={q} />
+        <details className="panel group">
+          <summary className="cursor-pointer list-none px-3.5 py-3 text-sm font-semibold marker:hidden">
+            System prompt <span className="ml-1 text-xs font-normal text-muted group-open:hidden">(show)</span>
+          </summary>
+          <div className="border-t border-line p-3.5">
             <p className="mb-2 text-xs text-muted">Shown for a project with PostgreSQL and the default network policy. The final line names the result tool for each kind of run.</p>
             <Pre className="max-h-[420px]">{data.system_prompt}</Pre>
-          </Panel>
-        </div>
-        <div className="space-y-4">
-          <ConfigForm role={data.role} config={data.config} query={q} />
-          <Panel title="Permitted tools" bodyClass="p-3">
-            <p className="mb-2 text-xs text-muted">Enforced on the server for every call. A tool that is not listed is denied and the attempt is logged.</p>
-            <div className="flex flex-wrap gap-1.5">{data.tools.map((t) => <Tag key={t} className="font-mono">{t}</Tag>)}</div>
-          </Panel>
-        </div>
+          </div>
+        </details>
       </div>
-    </>
+    </div>
   );
+}
+
+function ProfileRow({ k, v }: { k: string; v: React.ReactNode }) {
+  return <div className="flex items-center justify-between gap-3"><dt className="text-muted">{k}</dt><dd className="min-w-0 truncate text-right">{v}</dd></div>;
 }
 
 function ConfigForm({ role, config, query }: { role: string; config: AgentConfig; query: string }) {
@@ -136,7 +176,7 @@ function ConfigForm({ role, config, query }: { role: string; config: AgentConfig
           <Field label="Budget per project ($)"><input className="field" type="number" min={0} step="0.01" placeholder="No limit" value={form.budget_usd} onChange={set("budget_usd")} /></Field>
           <Field label="Budget per project (tokens)"><input className="field" type="number" min={0} placeholder="No limit" value={form.budget_tokens} onChange={set("budget_tokens")} /></Field>
         </div>
-        {note && <Notice tone={note.ok ? "teal" : "coral"}>{note.text}</Notice>}
+        {note && <Notice tone={note.ok ? "mint" : "rose"}>{note.text}</Notice>}
         <Button type="submit" variant="primary" busy={busy}>Save configuration</Button>
       </form>
     </Panel>

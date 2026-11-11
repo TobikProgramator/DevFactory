@@ -7,3 +7,7 @@ node_modules/
 .pytest_cache/
 .DS_Store
 *.log
+
+# Local design-review captures and browser-automation output
+.playwright-mcp/
+.impeccable/review/

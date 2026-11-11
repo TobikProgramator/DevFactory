@@ -185,12 +185,14 @@ async def get_agent(role: str, project_id: uuid.UUID | None = None, db: AsyncSes
     if project_id:
         q = q.where(AgentRun.project_id == project_id)
     runs = (await db.execute(q.order_by(AgentRun.created_at.desc()).limit(50))).scalars().all()
-    return {"role": role, "name": r.name, "description": r.description, "icon": r.icon, "tools": sorted(r.tools),
+    stats = (await _agent_stats(db, project_id))[role]
+    # The stats carry a run *count* under "runs"; expose it as run_count so it cannot overwrite the run list.
+    return {**stats, "run_count": stats["runs"],
+            "role": role, "name": r.name, "description": r.description, "icon": r.icon, "tools": sorted(r.tools),
             "can_install": r.can_install, "builder": r.builder,
             "system_prompt": system_prompt(role, "<result tool>", services=["postgres"]),
             "config": AgentConfigOut.model_validate(cfg).model_dump(mode="json"),
-            "runs": [AgentRunOut.model_validate(x).model_dump(mode="json") for x in runs],
-            **(await _agent_stats(db, project_id))[role]}
+            "runs": [AgentRunOut.model_validate(x).model_dump(mode="json") for x in runs]}
 
 
 @router.put("/agents/{role}/config", response_model=AgentConfigOut)

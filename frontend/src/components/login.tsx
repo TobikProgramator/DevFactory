@@ -28,13 +28,14 @@ export function Login({ setup, onDone }: { setup: boolean; onDone: () => void })
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center px-4">
-      <form onSubmit={submit} className="panel w-full max-w-sm p-6">
-        <div className="mb-5 flex items-center gap-2.5">
-          <Mark />
-          <span className="text-lg font-semibold tracking-tight">DevFactory</span>
+    <main className="canvas-grid flex min-h-screen items-center justify-center px-4">
+      <form onSubmit={submit} className="panel w-full max-w-sm p-6 shadow-[0_24px_60px_-20px_rgb(0_0_0/0.6)]">
+        <div className="mb-6 flex items-center gap-2.5">
+          <Mark size={28} />
+          <span className="font-display text-xl font-bold tracking-[-0.01em]">DevFactory</span>
         </div>
-        <h1 className="text-base font-semibold">{setup ? "Create the administrator account" : "Sign in"}</h1>
+        <SpectrumRule />
+        <h1 className="mt-5 font-display text-lg font-semibold tracking-tight">{setup ? "Create the administrator account" : "Sign in"}</h1>
         <p className="mb-4 mt-1 text-sm text-muted">
           {setup
             ? "This installation has no account yet. The account you create here is stored locally on this machine."
@@ -59,15 +60,25 @@ export function Login({ setup, onDone }: { setup: boolean; onDone: () => void })
   );
 }
 
-export function Mark() {
-  // Three stations on a line: the factory's production rail.
+export function Mark({ size = 22 }: { size?: number }) {
+  // Three stations on a line: the factory's production rail, lit in the first three role hues.
   return (
-    <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden>
-      <rect x="1" y="1" width="20" height="20" rx="4" fill="rgb(var(--raised))" stroke="rgb(var(--strong))" />
-      <path d="M5 11h12" stroke="rgb(var(--faint))" strokeWidth="1.5" />
-      <circle cx="5.5" cy="11" r="2" fill="rgb(var(--teal))" />
-      <circle cx="11" cy="11" r="2" fill="rgb(var(--amber))" />
-      <circle cx="16.5" cy="11" r="2" fill="rgb(var(--faint))" />
+    <svg width={size} height={size} viewBox="0 0 22 22" aria-hidden className="shrink-0">
+      <rect x="0.5" y="0.5" width="21" height="21" rx="6" fill="rgb(var(--raised))" stroke="rgb(var(--strong))" />
+      <path d="M5 11h12" stroke="rgb(var(--strong))" strokeWidth="1.5" />
+      <rect x="3" y="9" width="4" height="4" rx="1.3" fill="rgb(var(--violet))" />
+      <rect x="9" y="9" width="4" height="4" rx="1.3" fill="rgb(var(--coral))" />
+      <rect x="15" y="9" width="4" height="4" rx="1.3" fill="rgb(var(--cyan))" />
     </svg>
+  );
+}
+
+/** The ten role hues as one quiet rule: the workforce, at rest. */
+function SpectrumRule() {
+  const hues = ["violet", "blue", "pink", "indigo", "coral", "cyan", "amber", "mint", "rose", "orange"];
+  return (
+    <div className="flex gap-[3px]" aria-hidden>
+      {hues.map((h) => <span key={h} className="h-1 flex-1 rounded-full" style={{ background: `rgb(var(--${h}) / 0.35)` }} />)}
+    </div>
   );
 }

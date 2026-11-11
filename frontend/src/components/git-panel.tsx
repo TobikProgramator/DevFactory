@@ -1,6 +1,6 @@
 "use client";
 
-import { GitCommitHorizontal, GitMerge } from "lucide-react";
+import { GitBranch, GitCommitHorizontal, GitMerge } from "lucide-react";
 import * as React from "react";
 import useSWR, { useSWRConfig } from "swr";
 
@@ -33,31 +33,32 @@ export function GitPanel({ projectId, projectName }: { projectId: string; projec
   }
   return (
     <div className="panel overflow-hidden">
-      <div className="flex items-center justify-between gap-3 pr-2">
+      <div className="flex items-center justify-between gap-3 pr-2 max-md:flex-col max-md:items-stretch max-md:gap-2 max-md:pb-2 max-md:pr-0">
         <Tabs value={tab} onChange={setTab} tabs={[
           { id: "commits", label: "Commits", count: data.commits.length },
           { id: "reviews", label: "Merge reviews", count: reviews?.length ?? null },
           { id: "branches", label: "Branches", count: data.branches.length }]} />
         {tab === "commits" && (
-          <select aria-label="Branch" className="field h-7 w-64 py-0 font-mono text-xs" value={ref}
+          <select aria-label="Branch" className="field h-7 w-64 py-0 font-mono text-xs max-md:mx-3 max-md:w-auto" value={ref}
             onChange={(e) => { setRef(e.target.value); setSha(null); }}>
             {data.branches.map((b) => <option key={b.name}>{b.name}</option>)}
           </select>
         )}
       </div>
       {tab === "commits" && (
-        <div className="grid h-[calc(100vh-270px)] min-h-[420px] grid-cols-[minmax(280px,400px)_minmax(0,1fr)] max-md:grid-cols-1">
-          <ul className="overflow-y-auto border-r border-line">
+        <div className="grid md:h-[calc(100vh-270px)] md:min-h-[420px] md:grid-cols-[minmax(260px,400px)_minmax(0,1fr)]">
+          <ul className="overflow-y-auto border-line max-md:max-h-[40vh] max-md:border-b md:border-r">
             {data.commits.map((c) => (
               <li key={c.sha}>
                 <button onClick={() => setSha(c.sha)}
-                  className={cn("flex w-full items-start gap-2 border-b border-line/60 px-3 py-2 text-left hover:bg-raised", sha === c.sha && "bg-raised")}>
+                  className={cn("relative flex w-full items-start gap-2 border-b border-line/60 px-3 py-2 text-left transition-colors hover:bg-raised/70", sha === c.sha && "bg-raised")}>
+                  {sha === c.sha && <span className="absolute inset-y-1.5 left-0 w-0.5 rounded-r-full bg-violet" aria-hidden />}
                   {c.is_merge ? <GitMerge className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet" aria-label="Merge" />
                     : <GitCommitHorizontal className="mt-0.5 h-3.5 w-3.5 shrink-0 text-faint" aria-hidden />}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm">{c.subject}</span>
                     <span className="mt-0.5 flex items-center gap-1.5 text-2xs text-muted">
-                      <RoleIcon role={c.agent_role} className="h-3 w-3" />
+                      <RoleIcon role={c.agent_role} tinted className="h-3 w-3" />
                       <span className="truncate">{c.agent_role ? roleName(c.agent_role) : c.author}</span>
                       {c.task_key && <span className="font-mono">{c.task_key}</span>}
                       <span className="ml-auto whitespace-nowrap font-mono">{c.sha.slice(0, 8)} · {dateTime(c.date)}</span>
@@ -90,7 +91,7 @@ export function GitPanel({ projectId, projectName }: { projectId: string; projec
                   {r.issues.map((i, n) => (
                     <p key={n} className="mt-1 text-xs text-muted"><span className="font-mono">{i.file || "general"}</span>: {i.problem} Required: {i.required_change}</p>
                   ))}
-                  {r.conflicts.length > 0 && <p className="mt-1 text-xs text-coral">Conflicting files: {r.conflicts.join(", ")}</p>}
+                  {r.conflicts.length > 0 && <p className="mt-1 text-xs text-rose">Conflicting files: {r.conflicts.join(", ")}</p>}
                   {r.merge_sha && <p className="mt-1 font-mono text-2xs text-faint">merged as {r.merge_sha.slice(0, 10)}</p>}
                 </li>
               ))}
@@ -98,25 +99,25 @@ export function GitPanel({ projectId, projectName }: { projectId: string; projec
           )
       )}
       {tab === "branches" && (
-        <table className="w-full border-collapse">
+        <div className="overflow-x-auto"><table className="w-full min-w-[560px] border-collapse">
           <thead><tr className="border-b border-line"><th className="th">Branch</th><th className="th">Head</th><th className="th">Last commit</th><th className="th">Updated</th></tr></thead>
           <tbody>
             {data.branches.map((b) => (
               <tr key={b.name} className="border-b border-line/60 last:border-0">
-                <td className="td font-mono text-xs">{b.name}</td>
+                <td className="td"><span className="inline-flex items-center gap-1.5 font-mono text-xs"><GitBranch className={cn("h-3.5 w-3.5", b.name === "main" ? "text-ink" : "text-faint")} aria-hidden />{b.name}</span></td>
                 <td className="td font-mono text-xs text-muted">{b.sha.slice(0, 10)}</td>
                 <td className="td">{b.subject}</td>
                 <td className="td text-muted">{dateTime(b.date)}</td>
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       )}
     </div>
   );
 }
 
-function CommitView({ projectId, projectName, sha, onRolledBack }: { projectId: string; projectName: string; sha: string; onRolledBack: () => void }) {
+export function CommitView({ projectId, projectName, sha, onRolledBack }: { projectId: string; projectName: string; sha: string; onRolledBack: () => void }) {
   const { data, error } = useSWR<CommitDetail>(`/projects/${projectId}/git/commits/${sha}`);
   const { mutate } = useSWRConfig();
   const [open, setOpen] = React.useState(false);
@@ -149,9 +150,9 @@ function CommitView({ projectId, projectName, sha, onRolledBack }: { projectId: 
           <Button size="sm" variant="ghost" onClick={() => { setConfirm(""); setErr(null); setOpen(true); }}>Roll main back to here</Button>
         </div>
         <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted">
-          <RoleIcon role={data.agent_role} className="h-3 w-3" />
-          {data.agent_role ? roleName(data.agent_role) : data.author}
-          <span className="font-mono">{data.sha.slice(0, 12)}</span>
+          <RoleIcon role={data.agent_role} tinted className="h-3 w-3" />
+          <span>{data.agent_role ? roleName(data.agent_role) : data.author}</span>
+          <span className="rounded bg-raised px-1 font-mono text-ink/80">{data.sha.slice(0, 12)}</span>
           <span>{dateTime(data.date)}</span>
         </p>
       </div>

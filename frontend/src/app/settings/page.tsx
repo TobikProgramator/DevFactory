@@ -3,7 +3,11 @@
 import * as React from "react";
 import useSWR, { useSWRConfig } from "swr";
 
-import { Button, Empty, ErrorNote, Field, Loading, Modal, Notice, PageHeader, Panel, Status, Tabs, Tag } from "@/components/ui/primitives";
+import { CircleDollarSign, Gauge, KeyRound, ScrollText, type LucideIcon } from "lucide-react";
+
+import { Button, Empty, ErrorNote, Field, Loading, Modal, Notice, PageHeader, Panel, Status, Tag } from "@/components/ui/primitives";
+import { cn } from "@/lib/cn";
+import { useQueryParam } from "@/lib/url";
 import { api, errorMessage } from "@/lib/api";
 import { dateTime } from "@/lib/format";
 import type { Provider, SystemStatus } from "@/lib/types";
@@ -13,17 +17,35 @@ type PlatformSettings = { max_concurrent_agents: number; pricing: Record<string,
 type PriceRow = { model: string; input: number; output: number; cache_read: number | null; cache_write: number | null; source: string };
 type AuditRow = { id: string; action: string; target_type: string | null; target_id: string | null; detail: Record<string, unknown>; ip: string | null; username: string | null; created_at: string };
 
+const SECTIONS: { id: TabId; label: string; icon: LucideIcon }[] = [
+  { id: "providers", label: "Model providers", icon: KeyRound }, { id: "limits", label: "Limits", icon: Gauge },
+  { id: "pricing", label: "Pricing", icon: CircleDollarSign }, { id: "audit", label: "Audit log", icon: ScrollText },
+];
+
+/** Settings, laid out like GitHub's: a section menu on the left, the section on the right. */
 export default function SettingsPage() {
-  const [tab, setTab] = React.useState<TabId>("providers");
+  const [param, setParam] = useQueryParam("section");
+  const tab = (SECTIONS.find((x) => x.id === param)?.id ?? "providers") as TabId;
   return (
     <>
       <PageHeader title="Settings" description="Model providers, platform limits, pricing and the audit log. API keys are stored encrypted on the server and are never sent back to the browser." />
-      <Tabs value={tab} onChange={setTab} tabs={[{ id: "providers", label: "Model providers" }, { id: "limits", label: "Limits" }, { id: "pricing", label: "Pricing" }, { id: "audit", label: "Audit log" }]} />
-      <div className="pt-4">
-        {tab === "providers" && <Providers />}
-        {tab === "limits" && <Limits />}
-        {tab === "pricing" && <Pricing />}
-        {tab === "audit" && <Audit />}
+      <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
+        <nav aria-label="Settings sections" className="flex flex-col gap-px max-lg:flex-row max-lg:flex-wrap max-lg:gap-1">
+          {SECTIONS.map((x) => (
+            <button key={x.id} onClick={() => setParam(x.id === "providers" ? null : x.id)} aria-current={tab === x.id ? "page" : undefined}
+              className={cn("relative flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors",
+                tab === x.id ? "bg-raised font-semibold text-ink" : "text-muted hover:bg-raised/60 hover:text-ink")}>
+              {tab === x.id && <span className="absolute -left-2 top-2 h-4 w-[3px] rounded-r-full bg-violet max-lg:hidden" aria-hidden />}
+              <x.icon className="h-4 w-4 shrink-0 text-faint" aria-hidden />{x.label}
+            </button>
+          ))}
+        </nav>
+        <div className="min-w-0">
+          {tab === "providers" && <Providers />}
+          {tab === "limits" && <Limits />}
+          {tab === "pricing" && <Pricing />}
+          {tab === "audit" && <Audit />}
+        </div>
       </div>
     </>
   );
@@ -76,7 +98,7 @@ function Providers() {
             return (
               <li key={p.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3 py-3">
                 <div className="min-w-[220px] flex-1">
-                  <p className="flex items-center gap-2 text-sm font-medium">{p.name}{p.is_default && <Tag>default</Tag>}{!p.enabled && <Tag>disabled</Tag>}</p>
+                  <p className="flex items-center gap-2 text-sm font-bold">{p.name}{p.is_default && <Tag>default</Tag>}{!p.enabled && <Tag>disabled</Tag>}</p>
                   <p className="text-xs text-muted">{KIND_LABEL[p.kind]}{p.base_url ? ` · ${p.base_url}` : ""} · default model {p.effective_default_model ?? "not set"}</p>
                 </div>
                 <div className="w-52 text-xs">
@@ -213,7 +235,7 @@ function Limits() {
         <Field label="Agents running at the same time, across all projects" hint="Each project also has its own limit. Lower this if the machine or your provider rate limit is under pressure.">
           <input className="field w-32" type="number" min={1} max={16} value={current} onChange={(e) => setValue(Number(e.target.value))} />
         </Field>
-        {note && <Notice tone={note.ok ? "teal" : "coral"}>{note.text}</Notice>}
+        {note && <Notice tone={note.ok ? "mint" : "rose"}>{note.text}</Notice>}
         <Button type="submit" variant="primary" busy={busy}>Save limits</Button>
       </form>
       <p className="mt-4 text-xs text-muted">Budgets, attempts per task, self-repair rounds and sandbox limits are set per project, on the project&apos;s Overview tab. Budgets per agent are set on each agent&apos;s page.</p>

@@ -16,7 +16,7 @@ export default function OrchestrationPage() {
       {projects && !projects.length && <NoProjects />}
       {project && (
         <>
-          <div className="panel mb-4 px-5 py-4"><PhaseRail phase={project.workflow?.phase} status={project.workflow?.status} /></div>
+          <div className="panel mb-4 px-5 py-4 max-sm:px-3"><PhaseRail phase={project.workflow?.phase} status={project.workflow?.status} /></div>
           <OrchestrationFlow projectId={project.id} />
         </>
       )}

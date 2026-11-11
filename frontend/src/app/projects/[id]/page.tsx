@@ -1,68 +1,96 @@
 "use client";
 
-import Link from "next/link";
+import {
+  BookOpen, CircleDot, Code2, FlaskConical, FolderGit2, GitPullRequest, LayoutDashboard, MonitorPlay, PlayCircle, Settings, Users,
+  type LucideIcon,
+} from "lucide-react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import * as React from "react";
 import useSWR from "swr";
 
 import { AgentsRoster } from "@/components/agents-grid";
-import { FileExplorer } from "@/components/file-explorer";
-import { GitPanel } from "@/components/git-panel";
-import { PhaseRail } from "@/components/phase-rail";
 import { PreviewPanel } from "@/components/preview-panel";
-import { DeleteProject, DocsTab, LogsTab, OverviewTab, RequirementsTab } from "@/components/project-tabs";
-import { TaskBoard } from "@/components/task-board";
-import { Terminal } from "@/components/terminal";
+import { ActionsView } from "@/components/repo/actions";
+import { CodeView } from "@/components/repo/code";
+import { IssuesView } from "@/components/repo/issues";
+import { DocsView, RepoOverview, SettingsView } from "@/components/repo/overview";
+import { PullsView, toPRs, type Review } from "@/components/repo/pulls";
 import { TestsPanel } from "@/components/tests-panel";
-import { ErrorNote, Loading, Status, Tabs } from "@/components/ui/primitives";
+import { ErrorNote, Loading, Status } from "@/components/ui/primitives";
 import { WorkflowControls } from "@/components/workflow-controls";
-import type { ProjectDetail, Task } from "@/lib/types";
+import { cn } from "@/lib/cn";
+import { LIVE } from "@/lib/status";
+import { PROJECT_TABS, resolveTab, type ProjectTab } from "@/lib/nav";
+import type { AgentInfo, ProjectDetail, Task } from "@/lib/types";
 
-const TABS = [
-  { id: "overview", label: "Overview" }, { id: "requirements", label: "Requirements" },
-  { id: "architecture", label: "Architecture & docs" }, { id: "tasks", label: "Tasks" }, { id: "agents", label: "Agents" },
-  { id: "files", label: "Files" }, { id: "terminal", label: "Terminal" }, { id: "git", label: "Git history" },
-  { id: "tests", label: "Test results" }, { id: "preview", label: "Preview" }, { id: "logs", label: "Logs" },
-] as const;
-type TabId = (typeof TABS)[number]["id"];
+const TAB_ICON: Record<ProjectTab, LucideIcon> = {
+  overview: LayoutDashboard, code: Code2, issues: CircleDot, pulls: GitPullRequest, actions: PlayCircle, agents: Users,
+  tests: FlaskConical, docs: BookOpen, preview: MonitorPlay, settings: Settings,
+};
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const params = useSearchParams();
-  const tab = (TABS.find((t) => t.id === params.get("tab"))?.id ?? "overview") as TabId;
+  const tab = resolveTab(params.get("tab"));
   const { data: project, error } = useSWR<ProjectDetail>(`/projects/${id}`, { refreshInterval: 8000 });
-  const { data: tasks } = useSWR<Task[]>(tab === "tasks" ? `/tasks?project_id=${id}` : null);
-  const { data: worktrees } = useSWR<string[]>(tab === "files" || tab === "terminal" ? `/projects/${id}/worktrees` : null);
+  const { data: tasks } = useSWR<Task[]>(tab === "issues" ? `/tasks?project_id=${id}` : null, { refreshInterval: 8000 });
+  const { data: reviews } = useSWR<Review[]>(`/projects/${id}/git/reviews`);
+  const { data: agents } = useSWR<AgentInfo[]>(`/agents?project_id=${id}`, { refreshInterval: 5000 });
 
   if (error) return <ErrorNote error={error} />;
   if (!project) return <Loading />;
+  const openIssues = project.tasks.total - (project.tasks.by_status?.done ?? project.tasks.done) - (project.tasks.by_status?.cancelled ?? 0);
+  const openPRs = reviews ? toPRs(reviews).filter((p) => p.state === "open").length : null;
+  const working = agents?.filter((a) => LIVE.has(a.status) || a.status === "waiting").length ?? 0;
+  const counts: Partial<Record<ProjectTab, number | null>> = { issues: openIssues || null, pulls: openPRs || null, agents: working || null };
+  const go = (t: ProjectTab) => router.replace(t === "overview" ? `/projects/${id}` : `/projects/${id}?tab=${t}`, { scroll: false });
+
   return (
-    <>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0">
-          <p className="text-xs text-muted"><Link href="/projects" className="hover:text-ink hover:underline">Projects</Link> / {project.slug}</p>
-          <h1 className="mt-0.5 flex items-center gap-3 text-xl font-semibold tracking-tight">
-            {project.name} <Status status={project.is_running ? "running" : project.status} />
-          </h1>
+    <div className="-mx-6 -mt-5 max-md:-mx-4 max-md:-mt-4">
+      <div className="border-b border-line bg-surface/60 px-6 pt-4 max-md:px-4">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-start justify-between gap-x-6 gap-y-3">
+          <div className="min-w-0">
+            <h1 className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xl max-sm:text-lg">
+              <FolderGit2 className="h-5 w-5 shrink-0 text-faint" aria-hidden />
+              <span className="min-w-0 truncate font-semibold text-ink">{project.name}</span>
+              <span className="rounded-full border border-line px-2 py-0.5 text-xs"><Status status={project.is_running ? "running" : project.status} /></span>
+            </h1>
+            <p className="mt-1 font-mono text-xs text-faint">{project.slug}</p>
+          </div>
+          <WorkflowControls project={project} size="sm" />
         </div>
-        <div className="flex items-start gap-2"><DeleteProject project={project} /><WorkflowControls project={project} /></div>
+        <nav aria-label="Project" className="mx-auto mt-3 flex max-w-[1440px] gap-1 overflow-x-auto [scrollbar-width:none]" role="tablist">
+          {PROJECT_TABS.map((t) => {
+            const Icon = TAB_ICON[t.id];
+            const on = tab === t.id;
+            const n = counts[t.id];
+            return (
+              <button key={t.id} role="tab" aria-selected={on} onClick={() => go(t.id)}
+                ref={on ? (el) => el?.scrollIntoView({ block: "nearest", inline: "nearest" }) : undefined}
+                className={cn("relative flex items-center gap-1.5 whitespace-nowrap rounded-t-md px-3 pb-2.5 pt-2 text-sm transition-colors",
+                  on ? "font-semibold text-ink" : "text-muted hover:text-ink")}>
+                <Icon className={cn("h-4 w-4", on ? "text-ink" : "text-faint")} aria-hidden />
+                {t.label}
+                {n != null && <span className="rounded-full bg-raised px-1.5 font-mono text-2xs leading-4 text-muted">{n}</span>}
+                <span aria-hidden className={cn("absolute inset-x-1 -bottom-px h-0.5 rounded-full", on ? "bg-violet" : "bg-transparent")} />
+              </button>
+            );
+          })}
+        </nav>
       </div>
-      <div className="panel mb-4 px-5 py-4"><PhaseRail phase={project.workflow?.phase} status={project.workflow?.status} /></div>
-      <Tabs tabs={[...TABS].map((t) => ({ ...t, count: t.id === "tasks" && project.tasks.total ? project.tasks.total : null }))} value={tab}
-        onChange={(t) => router.replace(`/projects/${id}?tab=${t}`)} />
-      <div className="pt-4">
-        {tab === "overview" && <OverviewTab project={project} />}
-        {tab === "requirements" && <RequirementsTab project={project} />}
-        {tab === "architecture" && <DocsTab projectId={id} />}
-        {tab === "tasks" && (tasks ? <TaskBoard tasks={tasks} /> : <Loading />)}
+      <div className="mx-auto max-w-[1440px] px-6 py-5 max-md:px-4 max-md:py-4">
+        {tab === "overview" && <RepoOverview project={project} />}
+        {tab === "code" && <CodeView projectId={id} projectName={project.name} slug={project.slug} />}
+        {tab === "issues" && (tasks ? <IssuesView tasks={tasks} /> : <Loading />)}
+        {tab === "pulls" && <PullsView projectId={id} />}
+        {tab === "actions" && <ActionsView project={project} />}
         {tab === "agents" && <AgentsRoster projectId={id} />}
-        {tab === "files" && <FileExplorer projectId={id} worktrees={worktrees ?? ["main"]} />}
-        {tab === "terminal" && <div className="panel overflow-hidden"><div className="h-[calc(100vh-330px)] min-h-[420px]"><Terminal projectId={id} worktrees={worktrees ?? ["main"]} /></div></div>}
-        {tab === "git" && <GitPanel projectId={id} projectName={project.name} />}
         {tab === "tests" && <TestsPanel projectId={id} canRun />}
+        {tab === "docs" && <DocsView project={project} />}
         {tab === "preview" && <PreviewPanel projectId={id} />}
-        {tab === "logs" && <LogsTab projectId={id} />}
+        {tab === "settings" && <SettingsView project={project} />}
       </div>
-    </>
+    </div>
   );
 }

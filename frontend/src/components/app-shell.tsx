@@ -1,35 +1,27 @@
 "use client";
 
-import {
-  Activity, Boxes, CircleDollarSign, FlaskConical, FolderKanban, GitBranch, LayoutDashboard, LogOut, Settings,
-  SquareKanban, SquareTerminal, Users, Workflow,
-} from "lucide-react";
+import { Activity, Check, ChevronsUpDown, LogOut, Menu, Search, Settings, X } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import * as React from "react";
 import useSWR, { SWRConfig } from "swr";
 
 import { api, fetcher, setCsrf } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { purposeLabel, roleName } from "@/lib/format";
 import { LiveProvider, useLive } from "@/lib/live";
-import type { SystemStatus } from "@/lib/types";
+import { NAV, SETTINGS_NAV, type NavItem } from "@/lib/nav";
+import { HUE_TEXT, ROLE_ORDER, hueVar, roleHue } from "@/lib/roles";
+import { LIVE, tone } from "@/lib/status";
+import type { AgentInfo, ProjectSummary, SystemStatus } from "@/lib/types";
 
+import { CommandPalette, openSearch } from "./command-palette";
 import { Login, Mark } from "./login";
+import { Notifications } from "./notifications";
 import { Lamp, Loading } from "./ui/primitives";
+import { MenuItem, Popover } from "./ui/popover";
 
-const NAV = [
-  { href: "/", label: "Overview", icon: LayoutDashboard },
-  { href: "/projects", label: "Projects", icon: FolderKanban },
-  { href: "/agents", label: "Agent workforce", icon: Users },
-  { href: "/tasks", label: "Task board", icon: SquareKanban },
-  { href: "/orchestration", label: "Orchestration", icon: Workflow },
-  { href: "/workspace", label: "Development workspace", icon: SquareTerminal },
-  { href: "/testing", label: "Testing & QA", icon: FlaskConical },
-  { href: "/git", label: "Git & changes", icon: GitBranch },
-  { href: "/environments", label: "Execution environments", icon: Boxes },
-  { href: "/usage", label: "Usage & costs", icon: CircleDollarSign },
-  { href: "/settings", label: "Settings", icon: Settings },
-];
+const COLLAPSE_KEY = "devfactory:sidebar-collapsed";
 
 type AuthStatus = {
   setup_required: boolean; authenticated: boolean; user: { id: string; username: string } | null;
@@ -46,6 +38,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
 function AuthGate({ children }: { children: React.ReactNode }) {
   const { data, error, mutate } = useSWR<AuthStatus>("/auth/status", { revalidateOnFocus: false });
+  const pathname = usePathname();
+  const [drawer, setDrawer] = React.useState(false);
+  const [collapsed, toggleCollapsed] = useCollapsed();
+  React.useEffect(() => setDrawer(false), [pathname]);
   React.useEffect(() => {
     const onUnauth = () => void mutate();
     window.addEventListener("devfactory:unauthenticated", onUnauth);
@@ -54,9 +50,10 @@ function AuthGate({ children }: { children: React.ReactNode }) {
 
   if (error) {
     return (
-      <main className="flex min-h-screen items-center justify-center px-4">
+      <main className="canvas-grid flex min-h-screen items-center justify-center px-4">
         <div className="panel max-w-md p-6">
-          <h1 className="text-base font-semibold">The DevFactory backend is not reachable</h1>
+          <Mark />
+          <h1 className="mt-4 font-display text-lg font-semibold">The DevFactory backend is not reachable</h1>
           <p className="mt-2 text-sm text-muted">
             Start the platform with <code className="font-mono text-ink">docker compose up -d</code> and reload this
             page. Details: {error instanceof Error ? error.message : String(error)}
@@ -70,14 +67,18 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   if (data.setup_required || !data.authenticated) {
     return <Login setup={data.setup_required} onDone={() => void mutate()} />;
   }
+  const logout = async () => { await api.post("/auth/logout"); setCsrf(null); void mutate(); };
   return (
     <LiveProvider>
-      <div className="flex h-screen overflow-hidden">
-        <Sidebar username={data.user?.username ?? ""} onLogout={async () => { await api.post("/auth/logout"); setCsrf(null); void mutate(); }} />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <Topbar />
-          <main className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-            <React.Suspense fallback={<Loading />}>{children}</React.Suspense>
+      <div className="flex h-screen flex-col overflow-hidden">
+        <Header username={data.user?.username ?? ""} onLogout={logout}
+          onMenu={() => (window.matchMedia("(min-width: 768px)").matches ? toggleCollapsed() : setDrawer(true))} />
+        <div className="flex min-h-0 flex-1">
+          <Sidebar collapsed={collapsed} drawerOpen={drawer} onCloseDrawer={() => setDrawer(false)} />
+          <main className="canvas-grid min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-6 py-5 max-md:px-4 max-md:py-4">
+            <div key={pathname} className="page-enter mx-auto max-w-[1440px]">
+              <React.Suspense fallback={<Loading />}>{children}</React.Suspense>
+            </div>
           </main>
         </div>
       </div>
@@ -85,72 +86,297 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   );
 }
 
-function Sidebar({ username, onLogout }: { username: string; onLogout: () => void }) {
-  const pathname = usePathname();
+function useCollapsed(): [boolean, () => void] {
+  const [collapsed, setCollapsed] = React.useState(false);
+  React.useEffect(() => {
+    // An explicit choice wins; with none, narrow screens start with the compact rail.
+    let stored: string | null = null;
+    try { stored = window.localStorage.getItem(COLLAPSE_KEY); } catch { /* storage unavailable */ }
+    setCollapsed(stored != null ? stored === "1" : window.innerWidth < 1100);
+  }, []);
+  const toggle = React.useCallback(() => {
+    setCollapsed((c) => {
+      try { window.localStorage.setItem(COLLAPSE_KEY, c ? "0" : "1"); } catch { /* ignore */ }
+      return !c;
+    });
+  }, []);
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "[" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) || el.closest(".monaco-editor"))) return;
+      e.preventDefault();
+      toggle();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggle]);
+  return [collapsed, toggle];
+}
+
+/* ------------------------------------------------------------------ header */
+
+function Header({ username, onLogout, onMenu }: { username: string; onLogout: () => void; onMenu: () => void }) {
   return (
-    <aside className="flex w-[232px] shrink-0 flex-col border-r border-line bg-surface max-md:w-14">
-      <Link href="/" className="flex h-12 items-center gap-2.5 border-b border-line px-4 max-md:justify-center max-md:px-0">
+    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 max-sm:px-2">
+      <button onClick={onMenu} aria-label="Toggle navigation" title="Toggle navigation ( [ )"
+        className="rounded-md p-1.5 text-muted transition-colors hover:bg-raised hover:text-ink">
+        <Menu className="h-[18px] w-[18px]" />
+      </button>
+      <Link href="/" className="flex shrink-0 items-center gap-2 rounded-md px-1 py-1" aria-label="DevFactory dashboard">
         <Mark />
-        <span className="text-base font-semibold tracking-tight max-md:hidden">DevFactory</span>
       </Link>
-      <nav className="flex-1 overflow-y-auto p-2" aria-label="Main">
-        {NAV.map(({ href, label, icon: Icon }) => {
-          const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
-          return (
-            <Link key={href} href={href} title={label} aria-current={active ? "page" : undefined}
-              className={cn("relative mb-0.5 flex h-8 items-center gap-2.5 rounded px-2.5 text-sm transition-colors max-md:justify-center max-md:px-0",
-                active ? "bg-raised font-medium text-ink" : "text-muted hover:bg-raised/60 hover:text-ink")}>
-              {active && <span className="absolute left-0 top-1.5 h-5 w-0.5 rounded-full bg-amber" aria-hidden />}
-              <Icon className="h-4 w-4 shrink-0" aria-hidden />
-              <span className="truncate max-md:hidden">{label}</span>
-            </Link>
-          );
-        })}
-      </nav>
-      <div className="flex items-center justify-between gap-2 border-t border-line px-3 py-2.5 max-md:justify-center">
-        <span className="truncate text-xs text-muted max-md:hidden">Signed in as {username}</span>
-        <button onClick={onLogout} title="Sign out" aria-label="Sign out"
-          className="rounded p-1 text-muted hover:bg-raised hover:text-ink">
-          <LogOut className="h-4 w-4" />
+      <React.Suspense fallback={<span className="text-sm font-semibold">DevFactory</span>}>
+        <ContextSwitcher />
+      </React.Suspense>
+      <div className="ml-auto flex items-center gap-1.5">
+        <button onClick={openSearch}
+          className="flex h-8 w-[280px] items-center gap-2 rounded-md border border-line bg-canvas px-2.5 text-left text-sm text-faint transition-colors hover:border-strong max-lg:w-[200px] max-md:w-8 max-md:justify-center max-md:border-0 max-md:bg-transparent max-md:px-0"
+          aria-label="Search or jump to (press /)">
+          <Search className="h-4 w-4 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1 truncate max-md:hidden">Search or jump to…</span>
+          <kbd className="rounded border border-line px-1.5 font-mono text-2xs max-md:hidden">/</kbd>
         </button>
+        <span className="mx-1 h-5 w-px bg-line max-lg:hidden" aria-hidden />
+        <WorkforceSpectrum />
+        <SystemStatusMenu />
+        <Notifications />
+        <UserMenu username={username} onLogout={onLogout} />
       </div>
-    </aside>
+      <PaletteMount />
+    </header>
   );
 }
 
-function Topbar() {
+/** Which project the current page is about: the project route itself, or the ?project= of a cross-project page. */
+function useProjectContext(): string | null {
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const m = pathname.match(/^\/projects\/([0-9a-f-]{36})/);
+  return m?.[1] ?? params.get("project") ?? null;
+}
+
+function PaletteMount() {
+  return <React.Suspense fallback={null}><PaletteWithContext /></React.Suspense>;
+}
+function PaletteWithContext() {
+  const pid = useProjectContext();
+  return <CommandPalette projectId={pid && pid !== "all" ? pid : null} />;
+}
+
+/** GitHub's "owner / repo" breadcrumb: the current project, switchable in place. */
+function ContextSwitcher() {
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const pid = useProjectContext();
+  const { data: projects } = useSWR<ProjectSummary[]>("/projects");
+  const current = projects?.find((p) => p.id === pid);
+  const section = [...NAV.flatMap((g) => g.items), SETTINGS_NAV].find((n) => n.href !== "/" && pathname.startsWith(n.href));
+  const onProjectPage = pathname.startsWith("/projects/") && !!current;
+  const hrefFor = (id: string) => {
+    if (onProjectPage) return `/projects/${id}${params.get("tab") ? `?tab=${params.get("tab")}` : ""}`;
+    const next = new URLSearchParams(params.toString());
+    next.set("project", id);
+    return `${pathname}?${next.toString()}`;
+  };
+  return (
+    <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-sm">
+      {section && !onProjectPage && (
+        <Link href={section.href} className="truncate rounded-md px-1.5 py-1 font-semibold text-ink hover:bg-raised max-sm:hidden">{section.label}</Link>
+      )}
+      {!section && !onProjectPage && <span className="px-1 font-semibold text-ink max-sm:hidden">DevFactory</span>}
+      {(onProjectPage || (current && section)) && projects && (
+        <>
+          {onProjectPage && <Link href="/projects" className="rounded-md px-1.5 py-1 text-muted hover:bg-raised hover:text-ink max-sm:hidden">Projects</Link>}
+          <span className="text-faint max-sm:hidden" aria-hidden>/</span>
+          <Popover label="Switch project" align="start" className="w-72 p-1"
+            trigger={({ toggle, ref, open }) => (
+              <button ref={ref} onClick={toggle} aria-expanded={open}
+                className={cn("flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 font-semibold text-ink hover:bg-raised", open && "bg-raised")}>
+                <span className="truncate max-w-[220px] max-sm:max-w-[120px]">{current?.name ?? "Select project"}</span>
+                <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-faint" aria-hidden />
+              </button>
+            )}>
+            {(close) => (
+              <div>
+                <p className="px-2.5 pb-1 pt-1.5 text-2xs font-semibold uppercase tracking-[0.07em] text-faint">Switch project</p>
+                {projects.map((p) => (
+                  <Link key={p.id} href={hrefFor(p.id)} onClick={close}
+                    className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-ink/90 hover:bg-raised hover:text-ink">
+                    <Lamp status={p.is_running ? "running" : p.status} />
+                    <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                    {p.id === pid && <Check className="h-3.5 w-3.5 text-violet" aria-hidden />}
+                  </Link>
+                ))}
+                <div className="mt-1 border-t border-line pt-1">
+                  <MenuItem href="/projects">All projects</MenuItem>
+                </div>
+              </div>
+            )}
+          </Popover>
+        </>
+      )}
+    </nav>
+  );
+}
+
+function SystemStatusMenu() {
   const { connected } = useLive();
   const { data } = useSWR<SystemStatus>("/system/status", { refreshInterval: 20_000 });
   const lamps: { label: string; status: string; title: string }[] = [
     { label: "Database", status: data?.database ?? "pending", title: "PostgreSQL" },
-    { label: "Redis", status: data?.redis ?? "pending", title: "Redis" },
+    { label: "Redis", status: data?.redis ?? "pending", title: "Event bus and queues" },
     { label: "Sandbox", status: !data ? "pending" : data.runner !== "ok" ? "error" : data.sandbox_image === "ready" ? "ok" : data.sandbox_image,
       title: data?.sandbox_detail || "Isolated Docker execution service" },
     { label: "Models", status: !data ? "pending" : data.llm_ready ? "ok" : "not_configured",
       title: data?.llm_ready ? `Configured: ${data.providers_configured.join(", ")}` : "No model provider has an API key yet" },
+    { label: "Live updates", status: connected ? "ok" : "error", title: "WebSocket event stream" },
   ];
+  const bad = lamps.filter((l) => l.status !== "ok" && l.status !== "pending");
+  const worst = bad.some((l) => tone(l.status) === "rose") ? "rose" : bad.length ? "amber" : "mint";
   return (
-    <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-line bg-surface px-6">
-      <div className="flex items-center gap-4 overflow-x-auto">
-        {lamps.map((l) => (
-          <span key={l.label} title={l.title} className="flex items-center gap-1.5 whitespace-nowrap text-xs text-muted">
-            <Lamp status={l.status} />
-            {l.label}
-            {l.status !== "ok" && l.status !== "pending" && (
-              <span className="text-faint">{l.status.replace(/_/g, " ")}</span>
+    <>
+      {data && !data.llm_ready && (
+        <Link href="/settings" className="mr-1 whitespace-nowrap rounded-md border border-amber/30 bg-amber/[0.06] px-2 py-1 text-xs font-medium text-amber transition-colors hover:bg-amber/10 max-lg:hidden">
+          Add a model key
+        </Link>
+      )}
+      <Popover label="System status" className="w-72 p-1"
+        trigger={({ toggle, ref, open }) => (
+          <button ref={ref} onClick={toggle} aria-expanded={open}
+            aria-label={bad.length ? `System status: ${bad.length} need attention` : "System status: all services healthy"}
+            className={cn("relative rounded-md p-1.5 text-muted transition-colors hover:bg-raised hover:text-ink", open && "bg-raised text-ink")}>
+            <Activity className="h-4 w-4" />
+            <span className={cn("absolute right-1 top-1 h-2 w-2 rounded-full border-2 border-surface",
+              worst === "rose" ? "bg-rose" : worst === "amber" ? "bg-amber" : "bg-mint")} aria-hidden />
+          </button>
+        )}>
+        {() => (
+          <div>
+            <p className="px-2.5 pb-1 pt-1.5 text-2xs font-semibold uppercase tracking-[0.07em] text-faint">System status</p>
+            {lamps.map((l) => (
+              <div key={l.label} className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm" title={l.title}>
+                <Lamp status={l.status} />
+                <span className="flex-1 text-ink/90">{l.label}</span>
+                <span className="text-xs text-muted">{l.status === "ok" ? "Healthy" : l.status.replace(/_/g, " ")}</span>
+              </div>
+            ))}
+            {data && !data.llm_ready && (
+              <div className="mt-1 border-t border-line pt-1"><MenuItem href="/settings">Add a model provider key</MenuItem></div>
             )}
-          </span>
-        ))}
-        {data && !data.llm_ready && (
-          <Link href="/settings" className="whitespace-nowrap text-xs text-amber underline underline-offset-2">
-            Add a provider key to run agents
-          </Link>
+          </div>
         )}
-      </div>
-      <span className="flex items-center gap-1.5 whitespace-nowrap text-xs text-muted" title="WebSocket event stream">
-        <Activity className={cn("h-3.5 w-3.5", connected ? "text-teal" : "text-coral")} aria-hidden />
-        {connected ? "Live" : "Reconnecting"}
+      </Popover>
+    </>
+  );
+}
+
+function UserMenu({ username, onLogout }: { username: string; onLogout: () => void }) {
+  return (
+    <Popover label="Account" className="w-56 p-1"
+      trigger={({ toggle, ref, open }) => (
+        <button ref={ref} onClick={toggle} aria-expanded={open} aria-label="Account menu"
+          className={cn("ml-0.5 flex h-7 w-7 items-center justify-center rounded-full border border-line bg-raised text-xs font-semibold uppercase text-muted transition-colors hover:border-strong hover:text-ink", open && "border-strong text-ink")}>
+          {username.slice(0, 1) || "?"}
+        </button>
+      )}>
+      {(close) => (
+        <div>
+          <p className="truncate px-2.5 pb-1.5 pt-1.5 text-xs text-muted">Signed in as <span className="font-semibold text-ink">{username}</span></p>
+          <div className="border-t border-line pt-1">
+            <MenuItem href="/settings" onClick={close}><Settings className="h-4 w-4 text-faint" aria-hidden />Settings</MenuItem>
+            <MenuItem onClick={() => { close(); onLogout(); }}><LogOut className="h-4 w-4 text-faint" aria-hidden />Sign out</MenuItem>
+          </div>
+        </div>
+      )}
+    </Popover>
+  );
+}
+
+/** The signature strip: one segment per agent, in its own hue, lit while that agent is working. */
+function WorkforceSpectrum() {
+  const { data } = useSWR<AgentInfo[]>("/agents", { refreshInterval: 5000 });
+  const byRole = new Map((data ?? []).map((a) => [a.role, a]));
+  const working = (data ?? []).filter((a) => LIVE.has(a.status) || a.status === "waiting").length;
+  return (
+    <Link href="/agents" className="group mr-1 flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-raised max-lg:hidden"
+      aria-label={data ? `Agents: ${working} of ${ROLE_ORDER.length} working` : "Agents"}>
+      <span className="flex items-center gap-[3px]" aria-hidden>
+        {ROLE_ORDER.map((role) => {
+          const a = byRole.get(role);
+          const on = !!a && (LIVE.has(a.status) || a.status === "waiting");
+          const title = `${roleName(role)}: ${on ? (a?.current ? (a.current.task_key ? `${a.current.task_key} ${a.current.task_title}` : purposeLabel(a.current.purpose)) : a?.status) : "idle"}`;
+          return (
+            <span key={role} title={title} className={cn("block h-4 w-[6px] rounded-[2px]", on && "seg-live")}
+              style={{ background: on ? hueVar(roleHue(role)) : "rgb(var(--strong) / 0.7)" }} />
+          );
+        })}
       </span>
-    </header>
+      <span className="whitespace-nowrap text-xs text-muted group-hover:text-ink">
+        {data ? (working ? <><span className="font-semibold text-ink">{working}</span> working</> : "All idle") : "Agents"}
+      </span>
+    </Link>
+  );
+}
+
+/* ----------------------------------------------------------------- sidebar */
+
+function Sidebar({ collapsed, drawerOpen, onCloseDrawer }: { collapsed: boolean; drawerOpen: boolean; onCloseDrawer: () => void }) {
+  const pathname = usePathname();
+  // Below md the sidebar is an off-canvas drawer and always shows labels; from md up it is a rail the user can collapse.
+  const c = collapsed;
+  React.useEffect(() => {
+    if (!drawerOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onCloseDrawer(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawerOpen, onCloseDrawer]);
+  return (
+    <>
+      <div aria-hidden onClick={onCloseDrawer}
+        className={cn("fixed inset-0 z-40 bg-[#05060A]/70 transition-opacity duration-200 md:hidden",
+          drawerOpen ? "opacity-100" : "pointer-events-none opacity-0")} />
+      <aside aria-label="Navigation"
+        className={cn("flex shrink-0 flex-col border-r border-line bg-surface",
+          "max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-[264px] max-md:shadow-[16px_0_40px_-12px_rgb(0_0_0/0.6)]",
+          "max-md:transition-transform max-md:duration-200 max-md:ease-out",
+          drawerOpen ? "max-md:translate-x-0" : "max-md:-translate-x-full",
+          "md:transition-[width] md:duration-200 md:ease-out", c ? "md:w-[56px]" : "md:w-[220px]")}>
+        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-3.5 md:hidden">
+          <Mark />
+          <span className="font-display text-[15px] font-semibold">DevFactory</span>
+          <button onClick={onCloseDrawer} aria-label="Close navigation" className="ml-auto rounded-md p-1.5 text-muted hover:bg-raised hover:text-ink">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <nav className="flex-1 overflow-y-auto overflow-x-hidden px-2 py-3" aria-label="Main">
+          {NAV.map(({ group, items }, gi) => (
+            <div key={group} className={cn(gi > 0 && "mt-4")}>
+              <p className={cn("mb-1 px-2.5 text-2xs font-semibold uppercase tracking-[0.07em] text-faint/80", c && "md:sr-only")}>{group}</p>
+              {gi > 0 && c && <div aria-hidden className="mx-2 mb-2 hidden h-px bg-line md:block" />}
+              {items.map((item) => <NavLink key={item.href} item={item} pathname={pathname} collapsed={c} />)}
+            </div>
+          ))}
+        </nav>
+        <div className="border-t border-line p-2">
+          <NavLink item={SETTINGS_NAV} pathname={pathname} collapsed={c} />
+        </div>
+      </aside>
+    </>
+  );
+}
+
+function NavLink({ item, pathname, collapsed }: { item: NavItem; pathname: string; collapsed: boolean }) {
+  const { href, label, icon: Icon, hue } = item;
+  const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
+  return (
+    <Link href={href} title={label} aria-current={active ? "page" : undefined}
+      className={cn("group relative mb-px flex h-9 items-center gap-2.5 rounded-md px-2.5 text-sm transition-colors duration-150 md:h-8",
+        collapsed && "md:justify-center md:px-0",
+        active ? "bg-raised font-semibold text-ink" : "font-medium text-muted hover:bg-raised/60 hover:text-ink")}>
+      {active && <span className="absolute -left-2 top-2 h-4 w-[3px] rounded-r-full bg-violet" aria-hidden />}
+      <Icon className={cn("h-4 w-4 shrink-0 transition-colors duration-150", active ? HUE_TEXT[hue] : "text-faint group-hover:text-muted")} aria-hidden />
+      <span className={cn("truncate", collapsed && "md:hidden")}>{label}</span>
+    </Link>
   );
 }

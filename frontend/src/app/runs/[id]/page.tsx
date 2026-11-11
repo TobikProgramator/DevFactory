@@ -29,13 +29,16 @@ export default function RunPage() {
   return (
     <>
       <p className="text-xs text-muted">
-        <Link href="/agents" className="hover:text-ink hover:underline">Agent workforce</Link> /{" "}
-        <Link href={`/agents/${run.agent_role}`} className="hover:text-ink hover:underline">{run.agent_role}</Link> / run
+        <Link href="/agents" className="hover:text-ink hover:underline">Agents</Link> /{" "}
+        <Link href={`/agents/${run.agent_role}`} className="font-mono hover:text-ink hover:underline">{run.agent_role}</Link> / run <span className="font-mono text-faint">{run.id.slice(0, 8)}</span>
       </p>
       <div className="mb-4 mt-1 flex flex-wrap items-center gap-3">
-        <RoleBadge role={run.agent_role} active={run.status === "running"} />
+        <RoleBadge role={run.agent_role} size="lg" active={run.status === "running"} />
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight">{roleName(run.agent_role)}: {run.task_key ? `${run.task_key} ${run.task_title}` : purposeLabel(run.purpose)}</h1>
+          <h1 className="font-display text-2xl font-semibold tracking-[-0.02em]">
+            {roleName(run.agent_role)}{" "}
+            {run.task_key ? <><span className="font-mono text-lg text-muted">{run.task_key}</span> {run.task_title}</> : purposeLabel(run.purpose)}
+          </h1>
           <p className="text-sm text-muted">
             {purposeLabel(run.purpose)} · started {dateTime(run.created_at)} ·{" "}
             <Link href={`/projects/${run.project_id}`} className="hover:text-ink hover:underline">open project</Link>
@@ -43,12 +46,12 @@ export default function RunPage() {
         </div>
         <Status status={run.status === "running" ? run.activity : run.status} className="ml-auto" />
       </div>
-      {run.error && <Notice tone="coral" className="mb-4">{run.error}</Notice>}
+      {run.error && <Notice tone="rose" className="mb-4">{run.error}</Notice>}
       <StatStrip>
-        <Stat label="Model" value={<span className="text-lg">{run.model ?? "–"}</span>} sub={`via ${run.provider ?? "–"}`} />
+        <Stat label="Model" value={<span className="font-mono text-base">{run.model ?? "–"}</span>} sub={`via ${run.provider ?? "–"}`} />
         <Stat label="Model calls" value={run.turns} sub={`${data.api_calls.filter((c) => !c.success).length} failed`} />
-        <Stat label="Input tokens" value={tokens(run.input_tokens)} sub={cached ? `${tokens(cached)} read from cache` : undefined} />
-        <Stat label="Output tokens" value={tokens(run.output_tokens)} />
+        <Stat label="Input tokens" value={<span className="font-mono text-[22px]">{tokens(run.input_tokens)}</span>} sub={cached ? `${tokens(cached)} read from cache` : undefined} />
+        <Stat label="Output tokens" value={<span className="font-mono text-[22px]">{tokens(run.output_tokens)}</span>} />
         <Stat label="Estimated cost" value={run.turns ? cost(run.cost_usd) : "–"} />
         <Stat label="Duration" value={between(run.created_at, run.finished_at)} />
       </StatStrip>
@@ -72,11 +75,11 @@ export default function RunPage() {
                     <td className="td font-mono text-2xs text-muted">{clock(c.created_at)}</td>
                     {c.success ? (
                       <>
-                        <td className="td text-right">{tokens(c.input_tokens + c.cache_read_tokens + c.cache_write_tokens)}</td>
-                        <td className="td text-right">{tokens(c.output_tokens)}</td>
-                        <td className="td text-right text-muted">{duration(c.latency_ms / 1000)}</td>
+                        <td className="td text-right font-mono text-xs">{tokens(c.input_tokens + c.cache_read_tokens + c.cache_write_tokens)}</td>
+                        <td className="td text-right font-mono text-xs">{tokens(c.output_tokens)}</td>
+                        <td className="td text-right font-mono text-xs text-muted">{duration(c.latency_ms / 1000)}</td>
                       </>
-                    ) : <td className="td text-coral" colSpan={3}>failed: {c.error_type}</td>}
+                    ) : <td className="td text-rose" colSpan={3}>failed: {c.error_type}</td>}
                   </tr>
                 ))}
               </tbody>
@@ -96,10 +99,10 @@ function TranscriptRow({ m, agent }: { m: Message; agent: string }) {
     <li className="grid grid-cols-[62px_minmax(0,1fr)] gap-2 px-3 py-2">
       <time className="pt-0.5 font-mono text-2xs text-faint">{clock(m.created_at)}</time>
       <div className="min-w-0">
-        <p className={cn("flex items-center gap-2 text-xs font-medium", isCall ? "text-amber" : isResult ? (m.data.is_error ? "text-coral" : "text-teal") : m.role === "user" ? "text-sky" : "text-ink")}>
+        <p className={cn("flex items-center gap-2 text-xs font-semibold", isCall ? "font-mono text-muted" : isResult ? (m.data.is_error ? "font-mono text-rose" : "font-mono text-muted") : "text-ink")}>
           {label}
           {m.kind === "consult" && <Tag>consultation</Tag>}
-          {isResult && m.data.is_error && <Tag className="border-coral/40 text-coral">error</Tag>}
+          {isResult && m.data.is_error && <Tag className="border-rose/40 text-rose">error</Tag>}
         </p>
         {isCall
           ? <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-2xs text-muted">{JSON.stringify(m.data.input ?? {}, null, 1)}</pre>

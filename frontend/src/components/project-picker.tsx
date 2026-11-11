@@ -43,7 +43,7 @@ export function ProjectPicker({ projects, value, onChange, allowAll }: {
   projects?: ProjectSummary[]; value: string | null; onChange: (id: string) => void; allowAll?: boolean;
 }) {
   return (
-    <select aria-label="Project" className="field h-8 w-56 py-0" value={value ?? (allowAll ? "all" : "")}
+    <select aria-label="Project" className="field h-8 w-56 py-0 max-sm:w-full max-sm:flex-1" value={value ?? (allowAll ? "all" : "")}
       onChange={(e) => onChange(e.target.value)}>
       {allowAll && <option value="all">All projects</option>}
       {!allowAll && !value && <option value="">Select a project</option>}
