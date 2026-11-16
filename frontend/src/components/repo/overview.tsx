@@ -19,6 +19,41 @@ import { RoleBadge, RoleIcon } from "../role-icon";
 import { Empty, Loading, Meter, Status } from "../ui/primitives";
 
 /** The repository home: README and activity on the left, an "About" column on the right, as on GitHub. */
+type Round = { id: string; round: number; request: string | null; status: string; phase: string; ready: boolean | null; started_at: string; finished_at: string | null };
+
+/** Every round of work on the project: the first build, then each change request, newest first. */
+function Rounds({ projectId }: { projectId: string }) {
+  const { data } = useSWR<Round[]>(`/projects/${projectId}/rounds`);
+  const [open, setOpen] = React.useState<string | null>(null);
+  if (!data || data.length < 1) return null;
+  const done = data[0].status === "completed" || data[0].status === "cancelled";
+  return (
+    <section>
+      <h2 className="mb-2 font-semibold">Rounds of work</h2>
+      <ol className="divide-y divide-line/60 rounded-lg border border-line bg-surface">
+        {data.map((r) => (
+          <li key={r.id} className="px-3 py-2.5">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-semibold text-ink">{r.round === 1 ? "First build" : `Change ${r.round}`}</span>
+              <Status status={r.status === "completed" ? (r.ready === false ? "needs_attention" : "completed") : r.status} />
+              <span className="ml-auto text-faint">{timeAgo(r.finished_at ?? r.started_at)}</span>
+            </div>
+            {r.request && (
+              <button onClick={() => setOpen(open === r.id ? null : r.id)} className="mt-1 block w-full text-left text-xs text-muted hover:text-ink" aria-expanded={open === r.id}>
+                <span className={open === r.id ? "whitespace-pre-wrap" : "line-clamp-2"}>{r.request}</span>
+              </button>
+            )}
+            {r.round > 1 && r.status !== "pending" && (
+              <p className="mt-1 font-mono text-2xs text-faint">docs/changes/{String(r.round).padStart(2, "0")}/ · tasks C{r.round}-…</p>
+            )}
+          </li>
+        ))}
+      </ol>
+      <p className="mt-1.5 text-xs text-faint">{done ? "Use Request a change at the top of the page to start another round on this code." : "Another change can be requested when this round has finished."}</p>
+    </section>
+  );
+}
+
 export function RepoOverview({ project }: { project: ProjectDetail }) {
   const { data: history } = useSWR<EventItem[]>(`/projects/${project.id}/events?limit=40`);
   const feed = useFeed(history, project.id, 12);
@@ -72,6 +107,7 @@ export function RepoOverview({ project }: { project: ProjectDetail }) {
       </div>
 
       <aside className="min-w-0 space-y-5 text-sm">
+        <Rounds projectId={project.id} />
         <section>
           <h2 className="mb-2 font-semibold">About</h2>
           <p className="whitespace-pre-wrap text-ink/85">{project.description || <span className="text-muted">No brief yet. Press Start building and you will be asked what the agents should do.</span>}</p>

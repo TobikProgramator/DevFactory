@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from ..agents.runner import STOP_KEY
 from ..core.config import get_settings
@@ -12,7 +12,7 @@ from ..core.db import session_scope
 from ..core.events import emit
 from ..core.logging import get_logger
 from ..core.redis import get_redis
-from ..models import Project, WorkflowExecution
+from ..models import Project, Task, WorkflowExecution
 from .engine import release_in_flight, run_workflow
 from .state import now
 
@@ -86,6 +86,38 @@ async def start(project_id: str) -> WorkflowExecution:
         raise
     _running[project_id] = asyncio.create_task(_guarded(project_id, wf_id, token), name=f"workflow-{project_id}")
     return wf
+
+
+OPEN_TASK_STATES = ("pending", "ready", "in_progress", "in_review", "changes_requested")
+
+
+async def start_change(project_id: str, request: str) -> WorkflowExecution:
+    """Begin a new round of work on a project whose last round is finished: the whole team, on one change.
+
+    Tasks an abandoned earlier round left unfinished are cancelled first, so the new round runs its own plan and
+    nothing else.
+    """
+    if is_running(project_id):
+        raise WorkflowConflict("A workflow is already running for this project.")
+    pid = uuid.UUID(project_id)
+    async with session_scope() as db:
+        if await db.get(Project, pid) is None:
+            raise WorkflowConflict("Project not found.")
+        rounds = (await db.execute(select(WorkflowExecution).where(WorkflowExecution.project_id == pid)
+                                   .order_by(WorkflowExecution.created_at.desc()))).scalars().all()
+        if not rounds:
+            raise WorkflowConflict("This project has not been built yet. Start it first.")
+        if rounds[0].status not in ("completed", "cancelled"):
+            raise WorkflowConflict("The current round of work is not finished. Let it finish, or cancel it, "
+                                   "before requesting another change.")
+        await db.execute(update(Task).where(Task.project_id == pid, Task.status.in_(OPEN_TASK_STATES))
+                         .values(status="cancelled", error="Superseded by a later change request."))
+        number = max(int((w.state or {}).get("round") or 1) for w in rounds) + 1
+        db.add(WorkflowExecution(project_id=pid, status="pending", phase="requirements",
+                                 state={"round": number, "request": request}))
+    await emit("change_requested", f"Change {number} requested: {request[:300]}", project_id=project_id,
+               payload={"round": number})
+    return await start(project_id)
 
 
 async def request_stop(project_id: str, mode: str) -> bool:

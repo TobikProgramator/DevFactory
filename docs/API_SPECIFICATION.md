@@ -35,6 +35,16 @@ Event types include `agent_started`, `agent_completed`, `agent_failed`, `task_as
 | POST | `/api/auth/logout` | Logout |  |
 | GET | `/api/auth/status` | Whether the caller is signed in, the user, the CSRF token, and whether Google sign-in is configured |  |
 
+### Rounds of work
+
+| Method | Path | Summary |
+|---|---|---|
+| GET | `/api/projects/{project_id}/workflow/readiness` | Whether every agent has a provider and model, and whether the project has a brief; `problems` says what is missing |
+| PUT | `/api/projects/{project_id}/brief` | Set what the agents should do (until the requirements have been written from it) |
+| POST | `/api/projects/{project_id}/workflow/start` · `resume` | Start or resume; 409 with `code: not_ready` and `problems` when something is missing |
+| POST | `/api/projects/{project_id}/changes` | Request a change (`request`): starts a new round of work on a project whose last round is finished |
+| GET | `/api/projects/{project_id}/rounds` | Every round, newest first: number, request, status |
+
 ### Account
 
 | Method | Path | Summary |

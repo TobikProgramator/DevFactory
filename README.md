@@ -92,6 +92,7 @@ permissions would be narrower; DevFactory does not support that yet.
    branch or a protected branch, never force-pushes and never merges on its own.
 5. **Follow up.** The GitHub tab lists the pull requests this project opened with their checks and reviews, and
    lets you comment, review or merge when you decide to.
+6. **Change it again.** See *Changing an existing project* below.
 
 An existing project can also be connected to a repository from its **GitHub** tab, to browse issues, pull
 requests, Actions runs, Pages and Projects, and to publish its code to an empty repository.
@@ -110,8 +111,8 @@ GitHub views refresh when you open or refresh them.
 
 **Limits.**
 
-- A project runs one agent workflow. For a second change to the same repository, start another project from
-  it.
+- One round of work runs at a time per project. A further change can be requested when the current round has
+  finished or been cancelled.
 - Only the default branch is imported, without tags, submodules or Git LFS content.
 - Connecting a repository that already has commits to a project that already has its own code leaves two
   unrelated histories: the branch can be pushed, but GitHub cannot open a pull request between them. Start the
@@ -123,6 +124,26 @@ GitHub views refresh when you open or refresh them.
 - Agents never push or open pull requests by themselves: a person does, from the GitHub tab.
 - The agent pipeline has so far been exercised with a scripted model in tests, not with a real model on an
   imported codebase.
+
+### Changing an existing project
+
+A project is not finished for good when its first build is delivered. Press **Request a change** at the top of
+the project, describe what should be different, and a new round of work starts on the code as it is now. This
+works for projects DevFactory built and for projects started from a GitHub repository.
+
+The whole team works on the change, as in the first build: the Project Manager writes its requirements, the
+Architect and Designer describe how it fits the existing system, the Tech Lead plans it, engineers implement it
+on separate branches in isolated sandboxes, each branch is reviewed before it is merged, and QA, security review
+and a delivery decision follow. The agents are told to change only what the request needs and to keep
+everything else working.
+
+- A round's documents are kept under `docs/changes/NN/`, next to the product's own documents, and its tasks are
+  numbered `CN-T-001…`, so earlier rounds stay intact. The project's Overview lists every round and its request.
+- The result lands in the project's local `main`. For a project connected to GitHub, publish it from the GitHub
+  tab as a pull request, as before.
+- One round runs at a time. Requesting a change after cancelling a round abandons that round's unfinished
+  tasks.
+- A change costs model calls for every phase, including for small requests.
 
 ### Add a model provider
 

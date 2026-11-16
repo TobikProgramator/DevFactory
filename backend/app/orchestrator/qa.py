@@ -18,7 +18,7 @@ from ..tools.shell import is_install_command
 from ..tools.testing import run_and_record
 from .planning import create_tasks
 from .state import (checkpoint, commit_to_main, get_state, load_project, main_locks, make_ctx, raise_for_outcome,
-                    save_artifact)
+                    round_of, save_artifact)
 from .tasks import run_implementation
 
 log = get_logger("orchestrator.qa")
@@ -123,6 +123,8 @@ async def triage(project_id: str, wf_id: uuid.UUID, report: dict, iteration: int
     """Tech Lead inspects the failure on main and files repair tasks for the responsible engineers."""
     _, cfg = await load_project(project_id)
     keys = await _existing_keys(project_id)
+    rnd = await round_of(wf_id)
+    prefix = f"{rnd.prefix}R{iteration}"  # R1 in the first round, C2-R1 in a change round: never a repeat
     brief = (
         f"Automated verification of `main` failed (repair round {iteration}). Find the root causes and create "
         "repair tasks for the engineers responsible.\n\n"
@@ -130,7 +132,7 @@ async def triage(project_id: str, wf_id: uuid.UUID, report: dict, iteration: int
         "Investigate with your tools first: read the failing tests and the code under test, and re-run commands "
         "if you need more detail. Then submit tasks that each name the root cause, the files involved and the "
         "exact expected behaviour. Group failures with a common cause into one task; do not create a task per "
-        f"failing test. Use keys R{iteration}-01, R{iteration}-02, ... and type 'bugfix'. Tasks may depend on "
+        f"failing test. Use keys {prefix}-01, {prefix}-02, ... and type 'bugfix'. Tasks may depend on "
         "each other but not on finished tasks.")
     outcome = await run_agent(project_id=project_id, role="tech_lead", purpose="triage", brief=brief,
                               ctx=make_ctx(project_id, cfg, "tech_lead"), result_tool=results.bug_tasks_tool(keys),

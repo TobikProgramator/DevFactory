@@ -1,6 +1,6 @@
 "use client";
 
-import { Pause, Play, Square } from "lucide-react";
+import { Pause, PencilLine, Play, Square } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
 import { useSWRConfig } from "swr";
@@ -37,7 +37,11 @@ export function WorkflowControls({ project, size = "md" }: { project: ProjectSum
     setBusy(action);
     setError(null);
     try {
-      const readiness = await api.get<Readiness>(`/projects/${project.id}/workflow/readiness`);
+      const got = await api.get<Readiness>(`/projects/${project.id}/workflow/readiness`);
+      // A change request always asks: the request typed here is the brief for the new round.
+      const readiness: Readiness = action === "change"
+        ? { ...got, problems: got.problems.filter((p) => p.kind !== "no_brief"), brief: { ...got.brief, text: "", confirm: true } }
+        : got;
       if (!readiness.ready || readiness.brief.confirm) {
         setFixError(null);
         setBrief(readiness.brief.text);
@@ -58,7 +62,8 @@ export function WorkflowControls({ project, size = "md" }: { project: ProjectSum
     setFixing(true);
     setFixError(null);
     try {
-      if (blocked.readiness.brief.confirm && brief.trim() !== blocked.readiness.brief.text) {
+      const change = blocked.action === "change";
+      if (!change && blocked.readiness.brief.confirm && brief.trim() !== blocked.readiness.brief.text) {
         await api.put(`/projects/${project.id}/brief`, { description: brief.trim() });
       }
       for (const p of blocked.readiness.problems) {
@@ -66,7 +71,14 @@ export function WorkflowControls({ project, size = "md" }: { project: ProjectSum
       }
       const again = await api.get<Readiness>(`/projects/${project.id}/workflow/readiness`);
       // The brief was just confirmed in this dialog; only a remaining problem keeps it open.
-      if (!again.ready) { setBlocked({ action: blocked.action, readiness: { ...again, brief: { ...again.brief, confirm: again.brief.missing } } }); return; }
+      const left = again.problems.filter((p) => !(change && p.kind === "no_brief"));
+      if (left.length) { setBlocked({ action: blocked.action, readiness: { ...again, problems: left, brief: { ...again.brief, confirm: change || again.brief.missing } } }); return; }
+      if (change) {
+        await api.post(`/projects/${project.id}/changes`, { request: brief.trim() });
+        setBlocked(null);
+        await mutate((key) => typeof key === "string" && key.startsWith("/"), undefined, { revalidate: true });
+        return;
+      }
       const action = blocked.action;
       setBlocked(null);
       await act(action);
@@ -106,6 +118,11 @@ export function WorkflowControls({ project, size = "md" }: { project: ProjectSum
             <Play className="h-3.5 w-3.5" /> {wf.status === "failed" ? "Retry from checkpoint" : "Resume"}
           </Button>
         )}
+        {wf && finished && !project.is_running && (
+          <Button variant="primary" size={size} busy={busy === "change"} onClick={() => begin("change")}>
+            <PencilLine className="h-3.5 w-3.5" /> Request a change
+          </Button>
+        )}
         {project.is_running && (
           <Button size={size} busy={busy === "pause"} disabled={!stopping} onClick={() => act("pause")}>
             <Pause className="h-3.5 w-3.5" /> Pause
@@ -128,16 +145,19 @@ export function WorkflowControls({ project, size = "md" }: { project: ProjectSum
         const canGo = !others.length && briefOk && modelsOk && (readiness.can_fix || !models.length);
         return (
           <Modal open wide={askBrief} onOpenChange={(o) => { if (!o && !fixing) setBlocked(null); }}
-            title={askBrief ? "What should the agents do?" : "One thing before the agents start"}
-            description={askBrief
-              ? `Nothing has started. The agents will work from exactly what you write here${readiness.brief.repository ? `, on the code from ${readiness.brief.repository}` : ""}.`
-              : "Nothing has started yet. Sort this out here and the workflow begins straight away."}>
+            title={action === "change" ? "What should change?" : askBrief ? "What should the agents do?" : "One thing before the agents start"}
+            description={action === "change"
+              ? "A new round of work on this project: the whole team plans, implements, reviews and tests this one change against the code as it is now."
+              : askBrief
+                ? `Nothing has started. The agents will work from exactly what you write here${readiness.brief.repository ? `, on the code from ${readiness.brief.repository}` : ""}.`
+                : "Nothing has started yet. Sort this out here and the workflow begins straight away."}>
             <div className="space-y-4">
               {askBrief && (
-                <Field label="Your request" hint={brief.trim().length > 0 && !briefOk ? <span className="text-rose">Say a little more: at least a sentence.</span>
+                <Field label={action === "change" ? "The change you want" : "Your request"} hint={brief.trim().length > 0 && !briefOk ? <span className="text-rose">Say a little more: at least a sentence.</span>
+                  : action === "change" ? "Say what should be different when they are done. They change only what this needs and keep the rest working. The result lands in the project's local main; nothing is pushed to GitHub without you."
                   : readiness.brief.repository ? "Describe the change you want: what should be different when they are done. They plan it, implement it on separate branches and tell you what they did. Nothing is pushed to GitHub without you." : "Describe what to build."}>
                   <textarea className="field min-h-36" autoFocus maxLength={20000} value={brief} onChange={(e) => setBrief(e.target.value)}
-                    placeholder={readiness.brief.repository ? "For example: add a pause button that stops the game loop and shows a Paused overlay, with a test." : ""} />
+                    placeholder={action === "change" || readiness.brief.repository ? "For example: add a pause button that stops the game loop and shows a Paused overlay, with a test." : ""} />
                 </Field>
               )}
               {models.map((p) => (
@@ -163,7 +183,7 @@ export function WorkflowControls({ project, size = "md" }: { project: ProjectSum
                 <Button onClick={() => setBlocked(null)} disabled={fixing}>Not now</Button>
                 {!others.length && (readiness.can_fix || !models.length) && (
                   <Button variant="primary" busy={fixing} disabled={!canGo} onClick={fixAndBegin}>
-                    {action === "start" ? "Start building" : "Resume"}
+                    {action === "start" ? "Start building" : action === "change" ? "Start this change" : "Resume"}
                   </Button>
                 )}
               </div>

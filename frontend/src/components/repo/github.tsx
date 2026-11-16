@@ -364,7 +364,7 @@ const WORK_TEXT: Record<string, string> = {
   draft: "Not started. Press Start building at the top of this page: you are asked what the agents should do before anything runs.",
   running: "Agents are working, each task on its own branch and sandbox.",
   paused: "Paused. Resume the workflow at the top of this page.", interrupted: "Interrupted. Resume the workflow at the top of this page.",
-  delivered: "Finished and merged into local main.", failed: "The workflow failed. See the Actions tab.", cancelled: "Cancelled.",
+  delivered: "Finished and merged into local main. Request a change at the top of the page for another round.", failed: "The workflow failed. See the Actions tab.", cancelled: "Cancelled.",
 };
 
 /** The whole path in one place: connect, get the code, let agents work, review, publish, follow the pull request. */
@@ -394,7 +394,7 @@ function FlowCard({ projectId, data }: { projectId: string; data: ProjectGitHub 
           </li>
         ))}
       </ol>
-      <p className="border-t border-line px-3.5 py-2 text-xs text-faint">A project runs one agent workflow. For a further change to the same repository, start another project from it.</p>
+      <p className="border-t border-line px-3.5 py-2 text-xs text-faint">When a round of work is finished, use <span className="font-semibold text-muted">Request a change</span> at the top of the page for the next one. Each round&apos;s result lands in local main, ready to publish.</p>
     </Card>
   );
 }

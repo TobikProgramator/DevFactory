@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -91,6 +92,42 @@ async def get_state(workflow_id: uuid.UUID) -> dict[str, Any]:
         return dict(wf.state or {}) if wf else {}
 
 
+@dataclass
+class Round:
+    """Which round of work a workflow is.
+
+    Round 1 builds the project from its brief. Every later round is a change request: the same team works on
+    one requested change to the code that already exists. `since` is when the round began; a phase asks
+    "has this round already produced X?" by looking only at what was created from then on.
+    """
+    number: int = 1
+    request: str | None = None
+    since: datetime | None = None
+
+    @property
+    def is_change(self) -> bool:
+        return self.number > 1
+
+    @property
+    def prefix(self) -> str:
+        """Prepended to task keys so rounds never collide: T-001 in round 1, C2-T-001 in round 2."""
+        return f"C{self.number}-" if self.is_change else ""
+
+    def doc_path(self, path: str) -> str:
+        """Round 1 writes the product's documents; a change keeps its own under docs/changes/NN/."""
+        return f"docs/changes/{self.number:02d}/{path.rsplit('/', 1)[-1]}" if self.is_change else path
+
+
+async def round_of(workflow_id: uuid.UUID) -> Round:
+    async with session_scope() as db:
+        wf = await db.get(WorkflowExecution, workflow_id)
+        state = (wf.state or {}) if wf else {}
+        number = int(state.get("round") or 1)
+        if number <= 1:
+            return Round()
+        return Round(number=number, request=str(state.get("request") or ""), since=wf.created_at)
+
+
 async def save_artifact(project_id: str, kind: str, title: str, content: str, role: str | None,
                         path: str | None = None, data: dict | None = None) -> Artifact:
     async with session_scope() as db:
@@ -106,11 +143,14 @@ async def save_artifact(project_id: str, kind: str, title: str, content: str, ro
     return art
 
 
-async def has_artifact(project_id: str, kind: str) -> bool:
+async def has_artifact(project_id: str, kind: str, since: datetime | None = None) -> bool:
+    """Whether the document exists; with `since`, whether the current round has written it."""
     async with session_scope() as db:
-        return (await db.execute(select(func.count()).select_from(Artifact)
-                                 .where(Artifact.project_id == uuid.UUID(project_id), Artifact.kind == kind)
-                                 )).scalar_one() > 0
+        q = select(func.count()).select_from(Artifact).where(Artifact.project_id == uuid.UUID(project_id),
+                                                             Artifact.kind == kind)
+        if since is not None:
+            q = q.where(Artifact.created_at >= since)
+        return (await db.execute(q)).scalar_one() > 0
 
 
 async def commit_to_main(project_id: str, files: dict[str, str], message: str, role: str | None) -> dict | None:

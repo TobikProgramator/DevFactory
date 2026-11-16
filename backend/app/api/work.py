@@ -45,6 +45,43 @@ async def workflow_ready(project: Project = Depends(get_project), db: AsyncSessi
     return {**await workflow_readiness(db, project.id), "can_fix": user.is_admin}
 
 
+class ChangeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request: str = Field(min_length=10, max_length=20_000)
+
+
+@router.post("/projects/{project_id}/changes", status_code=201)
+async def request_change(body: ChangeIn, request: Request, project: Project = Depends(get_project),
+                         db: AsyncSession = Depends(get_db)):
+    """Start a new round of work on a project that has already been built: the whole team, on one change."""
+    text = body.request.strip()
+    if brief_missing(text):
+        raise HTTPException(422, "Describe the change you want, in at least a sentence.")
+    ready = await workflow_readiness(db, project.id)
+    blockers = [p for p in ready["problems"] if p["kind"] != "no_brief"]  # the request itself is the brief here
+    if blockers:
+        return JSONResponse({"detail": "The agents cannot run yet. " + describe({"problems": blockers}),
+                             "code": "not_ready", "problems": blockers}, status_code=409)
+    await audit(db, request, "workflow.change_request", "project", str(project.id), {"length": len(text)})
+    await db.commit()
+    try:
+        wf = await manager.start_change(str(project.id), text)
+    except manager.WorkflowConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"status": "running", "workflow_id": str(wf.id), "phase": wf.phase, "round": (wf.state or {}).get("round")}
+
+
+@router.get("/projects/{project_id}/rounds")
+async def list_rounds(project: Project = Depends(get_project), db: AsyncSession = Depends(get_db)) -> list[dict]:
+    """Every round of work on the project, newest first: the first build, then each change request."""
+    rows = (await db.execute(select(WorkflowExecution).where(WorkflowExecution.project_id == project.id)
+                             .order_by(WorkflowExecution.created_at.desc()))).scalars().all()
+    return [{"id": str(w.id), "round": int((w.state or {}).get("round") or 1),
+             "request": (w.state or {}).get("request") or None, "status": w.status, "phase": w.phase,
+             "ready": (w.state or {}).get("ready"), "started_at": w.created_at.isoformat(),
+             "finished_at": w.finished_at.isoformat() if w.finished_at else None} for w in rows]
+
+
 class BriefIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     description: str = Field(min_length=10, max_length=20_000)

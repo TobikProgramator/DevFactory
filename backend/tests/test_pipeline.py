@@ -62,8 +62,8 @@ async def _wait(predicate, timeout=420, what="condition"):
 
 async def _workflow(pid) -> WorkflowExecution | None:
     async with session_scope() as db:
-        return (await db.execute(select(WorkflowExecution).where(WorkflowExecution.project_id == pid))
-                ).scalar_one_or_none()
+        return (await db.execute(select(WorkflowExecution).where(WorkflowExecution.project_id == pid)
+                                 .order_by(WorkflowExecution.created_at.desc()).limit(1))).scalar_one_or_none()
 
 
 async def test_full_autonomous_pipeline(scripted_provider):
@@ -184,6 +184,43 @@ async def test_full_autonomous_pipeline(scripted_provider):
             return status if status["status"] == "running" else None
         status = await _wait(preview_up, timeout=30, what="preview container")
         assert status["host_port"] == wf.state["preview_port"]
+
+        # ---- Round 2: a change request on the delivered project, worked on by the whole team again
+        with pytest.raises(manager.WorkflowConflict):
+            await manager.start(spid)  # a finished round is not restarted; a change is requested instead
+        fake_llm.state.pop("change_documents", None)
+        await manager.start_change(spid, "Add a subtraction function to the calculator, with a test.")
+        with pytest.raises(manager.WorkflowConflict):
+            await manager.start_change(spid, "A second change while the first is still running.")
+        wf2 = await _wait(finished, what="change round to finish")
+        assert wf2.id != wf.id and wf2.status == "completed", f"{wf2.status}: {wf2.error or wf2.pause_reason}"
+        assert wf2.state["round"] == 2 and wf2.state["verification_passed"] is True and wf2.state["ready"] is True
+        # requirements, architecture and design were each written for the change, by their own agent
+        assert len(fake_llm.state["change_documents"]) == 3
+        async with session_scope() as db:
+            project = await db.get(Project, pid)
+            tasks = {t.key: t for t in (await db.execute(select(Task).where(Task.project_id == pid))).scalars()}
+            arts = (await db.execute(select(Artifact).where(Artifact.project_id == pid))).scalars().all()
+            platform = (await db.execute(select(TestExecution).where(
+                TestExecution.project_id == pid, TestExecution.trigger == "platform").order_by(TestExecution.created_at))).scalars().all()
+            reviews = (await db.execute(select(MergeReview).where(MergeReview.project_id == pid))).scalars().all()
+        assert project.status == "delivered"
+        assert set(tasks) == {"T-001", "T-002", "T-003", "R1-01", "C2-T-001"}, "the change gets its own task keys"
+        assert all(t.status == "done" for t in tasks.values()), {k: (t.status, t.error) for k, t in tasks.items()}
+        assert tasks["T-001"].iterations == 1, "tasks from the first round are not run again"
+        latest = {}
+        for a in sorted(arts, key=lambda a: a.version):
+            latest[a.kind] = a
+        assert latest["prd"].version == 2 and latest["prd"].path == "docs/changes/02/PRD.md"
+        assert latest["architecture"].version == 2 and latest["design_spec"].version == 2
+        assert latest["plan"].path == "docs/changes/02/IMPLEMENTATION_PLAN.md"
+        assert "Change requested:" in latest["delivery_summary"].content
+        assert platform[-1].passed is True and platform[-1].total == 3, "the new test runs with the existing ones"
+        assert sum(r.status == "merged" for r in reviews) == 5, "the change was reviewed and merged like any task"
+        calc = (await runner.read_file(spid, "calc.py"))["content"]
+        assert "def sub(a, b)" in calc and "return a + b" in calc
+        tree = {e["path"] for e in (await runner.tree(spid))["entries"]}
+        assert {"docs/PRD.md", "docs/changes/02/PRD.md", "tests/test_sub.py"} <= tree, "the product's own PRD is kept"
     finally:
         await manager.shutdown()
         await runner.destroy_project(spid)

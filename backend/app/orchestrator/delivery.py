@@ -15,7 +15,7 @@ from ..models import GitCommit, Project, Task, TestExecution
 from ..tools.shell import track_env
 from .qa import read_manifest
 from .state import (WorkflowFailure, checkpoint, commit_to_main, get_state, load_project, make_ctx, now,
-                    raise_for_outcome, save_artifact)
+                    raise_for_outcome, round_of, save_artifact)
 from .tasks import task_counts
 
 log = get_logger("orchestrator.delivery")
@@ -80,8 +80,14 @@ async def phase_delivery(project_id: str, wf_id: uuid.UUID) -> None:
         commits = (await db.execute(select(GitCommit).where(GitCommit.project_id == project.id))).scalars().all()
     task_lines = "\n".join(f"- {t.key} [{t.status}] {t.title} ({t.agent_role})"
                            + (f" — {t.error[:200]}" if t.error else "") for t in tasks)
+    rnd = await round_of(wf_id)
+    if rnd.is_change:
+        task_lines = "\n".join(ln for ln in task_lines.splitlines() if ln.startswith(f"- {rnd.prefix}")) or "- (no tasks)"
     brief = (
-        "All planned work has been processed. Decide whether this project is ready for delivery.\n\n"
+        (f"This round of work was a change request to an existing product:\n<change_request>\n{rnd.request}\n"
+         "</change_request>\nJudge whether that change is done and nothing that worked before is broken. The "
+         "task outcomes below are this change's tasks.\n\n" if rnd.is_change else "")
+        + "All planned work has been processed. Decide whether this project is ready for delivery.\n\n"
         f"Platform verification of main: {'PASSED' if verified else 'FAILED'}\n"
         f"<last_verification>\n{state.get('last_verification')}\n</last_verification>\n\n"
         f"Task outcomes:\n{task_lines}\n\n"
@@ -103,7 +109,8 @@ async def phase_delivery(project_id: str, wf_id: uuid.UUID) -> None:
         issues.insert(0, "Platform verification on main did not pass; delivery is not marked ready.")
     bad = {k: v for k, v in counts.items() if k in ("failed", "blocked")}
     md = "\n".join([
-        f"# Delivery Summary — {project.name}", "",
+        f"# Delivery Summary — {project.name}" + (f" (change {rnd.number})" if rnd.is_change else ""), "",
+        *([f"**Change requested:** {rnd.request}", ""] if rnd.is_change else []),
         f"**Status:** {'Ready for delivery' if ready else 'Delivered with open issues — needs attention'}",
         f"**Platform verification:** {'passed' if verified else 'failed'}",
         f"**Tasks:** {counts.get('done', 0)} done" + "".join(f", {v} {k}" for k, v in bad.items()),

@@ -20,6 +20,7 @@ LONG = ("This section is intentionally detailed so that the document passes the 
 
 CALC_BUGGY = "def add(a, b):\n    return a - b\n\n\ndef mul(a, b):\n    return a * b\n"
 TEST_MUL = "from calc import mul\n\n\ndef test_mul():\n    assert mul(3, 4) == 12\n"
+TEST_SUB = "from calc import sub\n\n\ndef test_sub():\n    assert sub(5, 3) == 2\n"
 TEST_ADD = "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
 MANIFEST = json.dumps({"setup": ["pip install pytest"], "test": ["python -m pytest -q"],
                        "preview": {"command": "python -m http.server 8000", "port": 8000}}, indent=2)
@@ -58,6 +59,15 @@ def implement(key: str, brief: str, step: int) -> list[dict]:
                    call("write_file", path="NOTES.md", content="notes from devops\n")],
                   [call("complete_task", status="done", summary="Wrote the README and devops notes.",
                         verification="Read the file back.")]],
+        # Round 2, a change request: add subtraction to the existing calculator.
+        "C2-T-001": [[call("read_file", path="calc.py")],
+                     [call("edit_file", path="calc.py", old_text="def mul(a, b):",
+                           new_text="def sub(a, b):\n    return a - b\n\n\ndef mul(a, b):"),
+                      call("write_file", path="tests/test_sub.py", content=TEST_SUB)],
+                     [call("run_tests", command="python -m pytest -q")],
+                     [call("git_commit", message="Add sub() with a test")],
+                     [call("complete_task", status="done", summary="Added sub() and a test for it.",
+                           verification="python -m pytest -q passed (3 tests).", files_changed=["calc.py"])]],
         "R1-01": [[call("read_file", path="calc.py")],
                   [call("edit_file", path="calc.py", old_text="return a - b", new_text="return a + b")],
                   [call("run_tests", command="python -m pytest -q")],
@@ -79,6 +89,10 @@ def respond(body: dict) -> tuple[str, list[dict]]:
     system, brief = msgs[0]["content"], msgs[1]["content"]
     step = sum(m["role"] == "assistant" for m in msgs)
     if "submit_document" in names:
+        if "<change_request>" in brief:
+            state.setdefault("change_documents", []).append(system[:40])
+            return "", [call("submit_document", title="Change", markdown="# Change\n\n" + LONG,
+                             summary="A scripted document for a change request.")]
         if "Project Manager" in system and step == 0:
             # Deliberately call a tool this role must not have: the platform has to deny it.
             return "", [call("write_file", path="hack.txt", content="should be denied")]
@@ -87,6 +101,11 @@ def respond(body: dict) -> tuple[str, list[dict]]:
     if "submit_plan" in names:
         if step == 0:
             return "", [call("read_document", name="architecture")]
+        if "<change_request>" in brief:
+            state["change_briefs"] = state.get("change_briefs", 0) + 1
+            return "", [call("submit_plan", prd_assessment="The change request is clear and testable.",
+                             architecture_assessment="The design fits the existing calculator module.",
+                             tasks=[task("T-001", "Add subtraction to the calculator", "backend_engineer")])]
         return "", [call("submit_plan", prd_assessment="The PRD is complete and consistent.",
                          architecture_assessment="The architecture covers the PRD.",
                          tasks=[task("T-001", "Build the calculator module", "backend_engineer"),

@@ -94,7 +94,7 @@ function ImportProject() {
           <Field label="What should the agents do?" hint="The change you want, in your own words. This is the brief the agents work from. You can leave it empty now: nothing starts without it, and you are asked again when you press Start building.">
             <textarea className="field min-h-32" maxLength={20000} value={task} onChange={(e) => setTask(e.target.value)} placeholder="For example: add a /health endpoint that returns the app version, with a test." />
           </Field>
-          <p className="text-xs text-faint">Agents work on separate branches in isolated sandboxes and never receive your GitHub credential. A project runs one agent workflow; for a second change to the same repository, start another project from it.</p>
+          <p className="text-xs text-faint">Agents work on separate branches in isolated sandboxes and never receive your GitHub credential. When they finish, you can request further changes on the same project, one round at a time.</p>
           <div className="flex gap-2"><Button type="submit" variant="primary" disabled={name.trim().length < 2}>Review and import…</Button><Link href="/projects" className="inline-flex h-8 items-center px-3 text-sm text-muted hover:text-ink">Cancel</Link></div>
         </form>
       )}

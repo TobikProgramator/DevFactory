@@ -310,3 +310,39 @@ async def test_a_workflow_does_not_start_until_every_agent_has_a_model(client):
         assert (await client.get(f"/api/projects/{pid}/workflow/readiness")).json()["ready"] is True
     finally:
         assert (await client.delete(f"/api/providers/{prov}")).status_code == 200
+
+
+async def test_a_change_can_only_be_requested_on_a_project_that_has_been_built(client, monkeypatch):
+    from app.api import work as work_api
+
+    async def ready(db, project_id):
+        return {"ready": True, "problems": [], "brief": {}}
+    monkeypatch.setattr(work_api, "workflow_readiness", ready)
+    p = await client.post("/api/projects", json={"name": f"Rounds {uuid.uuid4().hex[:6]}", "description": "A project to probe change requests."})
+    pid = p.json()["id"]
+    assert (await client.get(f"/api/projects/{pid}/rounds")).json() == []
+    assert (await client.post(f"/api/projects/{pid}/changes", json={"request": "short"})).status_code == 422
+    r = await client.post(f"/api/projects/{pid}/changes", json={"request": "Add a dark mode toggle to the settings page."})
+    assert r.status_code == 409 and "not been built yet" in r.json()["detail"]
+    assert (await client.post(f"/api/projects/{pid}/changes", json={"request": "x" * 30}, headers={"x-csrf-token": "forged"})).status_code == 403
+    assert (await client.get(f"/api/projects/{pid}/rounds")).json() == []  # nothing was started
+
+
+def test_change_round_naming_and_request_block():
+    from types import SimpleNamespace as NS
+
+    from app.orchestrator.planning import client_request, scope_keys
+    from app.orchestrator.state import Round
+
+    first, change = Round(), Round(number=3, request="Add sub()")
+    assert first.prefix == "" and first.doc_path("docs/PRD.md") == "docs/PRD.md" and not first.is_change
+    assert change.prefix == "C3-" and change.doc_path("docs/PRD.md") == "docs/changes/03/PRD.md"
+    plan = [{"key": "T-001", "depends_on": []}, {"key": "T-002", "depends_on": ["T-001"]}]
+    assert scope_keys(plan, "") is plan
+    assert scope_keys(plan, "C3-") == [{"key": "C3-T-001", "depends_on": []}, {"key": "C3-T-002", "depends_on": ["C3-T-001"]}]
+    project = NS(name="Calc", description="A calculator library for schools.", requirements=[NS(kind="constraints", content="Python only")])
+    block = client_request(project, "Add sub()")
+    assert "<change_request>\nAdd sub()" in block and "A calculator library" in block and "Python only" in block
+    placeholder = NS(name="Imp", requirements=[], description="Imported from the GitHub repository a/b. Describe the change you want before starting the workflow.")
+    assert "Describe the change you want" not in client_request(placeholder, "Add sub()")
+    assert "<change_request>" not in client_request(project)
