@@ -1,6 +1,6 @@
 "use client";
 
-import { FolderGit2, Plus, Search } from "lucide-react";
+import { FolderGit2, Github, Plus, Search } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
 import useSWR from "swr";
@@ -28,7 +28,10 @@ export default function ProjectsPage() {
   return (
     <>
       <PageHeader title="Projects" description="Each project is a Git repository with its own sandbox containers, issues, pull requests and budget."
-        actions={<Link href="/projects/new"><Button variant="primary"><Plus className="h-3.5 w-3.5" aria-hidden />New project</Button></Link>} />
+        actions={<>
+          <Link href="/projects/import"><Button><Github className="h-3.5 w-3.5" aria-hidden />Start from GitHub</Button></Link>
+          <Link href="/projects/new"><Button variant="primary"><Plus className="h-3.5 w-3.5" aria-hidden />New project</Button></Link>
+        </>} />
       {error && <ErrorNote error={error} />}
       {!data && !error && <Loading />}
       {data && !data.length && <NoProjects />}

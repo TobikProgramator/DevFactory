@@ -284,6 +284,12 @@ async def git_op(pid: str, op: str, req: GitReq) -> dict:
             return await gitops.reset_main(pid, req.sha)
         case "push":
             return await gitops.push(pid, req.sha or "", req.remote_url or "", req.remote_branch or "", req.token or "")
+        case "fetch":
+            return await gitops.fetch(pid, req.remote_url or "", req.branch or "", req.token or "")
+        case "relation":
+            return await gitops.relation(pid, req.base or "", req.head or "")
+        case "adopt":
+            return await gitops.adopt(pid, req.branch or "", req.sha or "")
         case "ahead":
             res = await gitops.git(pid, None, "rev-list", "--count", f"{req.base or 'main'}..{req.head}", check=False)
             return {"ahead": int(res.out.strip() or 0) if res.ok else 0}

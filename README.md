@@ -76,10 +76,30 @@ repository the account can reach. It is stored encrypted, never shown again, nev
 sandboxes, and removable in Settings (which also revokes it at GitHub). A GitHub App with per-repository
 permissions would be narrower; DevFactory does not support that yet.
 
-**Using it.** Each project has a **GitHub** tab: connect a repository (or create an empty one), browse its
-code, issues, pull requests, Actions runs, Pages and Projects, and publish a local branch as a pull request.
-The project's own repository stays local; nothing is imported or published unless you confirm it. Every action
-that changes something on GitHub shows the exact target and waits for confirmation.
+**Working on a GitHub repository.** The path from a repository to a pull request:
+
+1. **Projects → Start from GitHub.** Choose a repository you can access, or create one (owner, name,
+   visibility, optional README, .gitignore and licence). Say what the agents should do, review, and import.
+   DevFactory creates a project, connects it, downloads the default branch and starts the project's local
+   `main` from that commit. Nothing changes on GitHub.
+2. **Start building.** The agents plan and implement the change as they do for any project: each task on its
+   own branch, in an isolated sandbox, reviewed and merged into the project's local `main`. They are told the
+   code is an existing codebase to work within. They never receive a GitHub credential.
+3. **Review.** The project's Code, Pull requests (agent branches and their reviews) and Tests tabs show the
+   result. The GitHub tab shows the commits and files GitHub does not have yet.
+4. **Publish.** On the GitHub tab, push the branch to `devfactory/<branch>` and open a pull request. Each is a
+   separate confirmation naming the repository, branch and commit. DevFactory never pushes to the default
+   branch or a protected branch, never force-pushes and never merges on its own.
+5. **Follow up.** The GitHub tab lists the pull requests this project opened with their checks and reviews, and
+   lets you comment, review or merge when you decide to.
+
+An existing project can also be connected to a repository from its **GitHub** tab, to browse issues, pull
+requests, Actions runs, Pages and Projects, and to publish its code to an empty repository.
+
+**Local workspace and GitHub.** The GitHub tab shows how the project's `main` relates to the repository: in
+sync, ahead, behind or diverged. **Fetch from GitHub** downloads the default branch into a local mirror branch
+(`github/<branch>`) and changes nothing else. **Update local main** fast-forwards to it after confirmation; if
+`main` has work GitHub does not have, DevFactory refuses rather than overwrite it.
 
 **Webhooks (optional).** GitHub can only deliver to a public HTTPS address. Point a tunnel or reverse proxy at
 port 3000 and set `GITHUB_WEBHOOK_BASE_URL=https://your-public-host`; a webhook can then be registered from the
@@ -88,11 +108,21 @@ GitHub views refresh when you open or refresh them.
 
 **Upgrading.** The new tables are created by `alembic upgrade head`, which the backend runs on start.
 
-**Limits.** DevFactory does not import an existing GitHub repository into a project. A project's history is
-unrelated to a repository that already has commits, so GitHub will refuse a pull request between them; publish
-to an empty repository, or to one that started from this project. Pushes that change files under
-`.github/workflows` are rejected by GitHub because the `workflow` scope is deliberately not requested. Agents
-never push or open pull requests by themselves: a person does, from the GitHub tab.
+**Limits.**
+
+- A project runs one agent workflow. For a second change to the same repository, start another project from
+  it.
+- Only the default branch is imported, without tags, submodules or Git LFS content.
+- Connecting a repository that already has commits to a project that already has its own code leaves two
+  unrelated histories: the branch can be pushed, but GitHub cannot open a pull request between them. Start the
+  project from the repository instead.
+- Diverged work is not merged locally: publish it as a pull request and resolve it on GitHub.
+- Pushes that change files under `.github/workflows` are rejected by GitHub, because the `workflow` scope is
+  deliberately not requested.
+- Organisations with private membership are not listed as repository owners (that needs `read:org`).
+- Agents never push or open pull requests by themselves: a person does, from the GitHub tab.
+- The agent pipeline has so far been exercised with a scripted model in tests, not with a real model on an
+  imported codebase.
 
 ### Add a model provider
 

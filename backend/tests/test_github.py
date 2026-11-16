@@ -82,6 +82,23 @@ class FakeGitHub:
             return httpx.Response(200, json=[{"email": e or "hidden@example.com", "primary": True, "verified": bool(e)}])
         if (method, path) == ("GET", "/user/repos"):
             return httpx.Response(200, json=[REPO], headers={"link": '<https://api.github.com/user/repos?page=2>; rel="next"'})
+        if (method, path) == ("GET", "/user/orgs"):
+            return httpx.Response(200, json=[{"login": "acme"}])
+        if (method, path) == ("POST", "/orgs/acme/repos"):
+            self.created.append(("org_repo", body))
+            return httpx.Response(201, json={**REPO, "id": 9003, "name": body["name"], "full_name": f"acme/{body['name']}",
+                                             "owner": {"login": "acme"}})
+        if (method, path) == ("GET", "/repos/octo/app/pulls"):
+            return httpx.Response(200, json=[
+                {"number": 3, "title": "From DevFactory", "state": "open", "head": {"ref": "devfactory/main", "sha": "d" * 40}, "base": {"ref": "main"}},
+                {"number": 4, "title": "Someone else's", "state": "open", "head": {"ref": "feature/x", "sha": "e" * 40}, "base": {"ref": "main"}}])
+        if (method, path) == ("GET", f"/repos/octo/app/commits/{'d' * 40}/check-runs"):
+            return httpx.Response(200, json={"check_runs": [{"name": "test", "status": "completed", "conclusion": "failure"},
+                                                            {"name": "lint", "status": "completed", "conclusion": "success"}]})
+        if (method, path) == ("GET", "/repos/octo/app/pulls/3/reviews"):
+            return httpx.Response(200, json=[{"user": {"login": "rev"}, "state": "CHANGES_REQUESTED"}, {"user": {"login": "rev"}, "state": "APPROVED"}])
+        if (method, path) == ("GET", "/repos/octo/app/actions/runs"):
+            return httpx.Response(200, json={"workflow_runs": [{"id": 5, "name": "CI", "status": "completed", "conclusion": "failure"}]})
         if (method, path) == ("POST", "/user/repos"):
             self.created.append(("repo", body))
             return httpx.Response(201, json={**REPO, "id": 9002, "name": body["name"], "full_name": f"octo/{body['name']}"})

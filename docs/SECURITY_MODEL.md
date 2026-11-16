@@ -115,8 +115,16 @@ Use policy `off` after dependencies are installed if that matters for a project.
   the process. The service accepts only `https://github.com/<owner>/<repo>.git`, pushes one commit to one
   branch and never forces. The backend refuses the default branch and protected branches, and the confirmation
   names the commit that was reviewed, so approval for one commit cannot publish another.
+- **Importing and fetching.** The execution service downloads one branch from
+  `https://github.com/<owner>/<repo>.git` into a local mirror branch (`github/<branch>`), with the same
+  one-call credential handling as a push. Tags and submodules are not fetched, no remote is recorded, and the
+  mirror is never checked out, so sandboxes cannot write to it. Imported code is treated like agent-written
+  code: it only ever runs inside sandboxes. Local `main` moves to a fetched commit only by fast-forward, or when
+  the project still holds nothing but the platform's bootstrap commits; otherwise the request is refused. The
+  confirmation names the fetched commit, and it is refused while a workflow is running.
 - **Agents.** Agents have no GitHub tools and never receive a credential. Publishing, opening a pull request,
-  reviewing and merging are started by a person.
+  reviewing and merging are started by a person. On an imported project the agents are told, through the
+  project's constraints, that they are working within an existing codebase.
 
 ## Secrets
 

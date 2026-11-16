@@ -260,6 +260,33 @@ _GITHUB_REMOTE_RE = re.compile(r"^https://github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
+def _github_env(token: str) -> dict[str, str]:
+    """Per-call git configuration for talking to github.com: HTTPS allowed for this one command, the credential
+    (when there is one) passed as a header through the environment, and no credential helper."""
+    env = {"GIT_CONFIG_COUNT": "2",
+           "GIT_CONFIG_KEY_0": "protocol.https.allow", "GIT_CONFIG_VALUE_0": "always",
+           "GIT_CONFIG_KEY_1": "credential.helper", "GIT_CONFIG_VALUE_1": ""}
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        env.update({"GIT_CONFIG_COUNT": "3", "GIT_CONFIG_KEY_2": "http.https://github.com/.extraheader",
+                    "GIT_CONFIG_VALUE_2": f"Authorization: Basic {basic}"})
+    return env
+
+
+def _scrub(text: str, token: str) -> str:
+    if not token:
+        return text.strip()
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    return text.replace(token, "[credential]").replace(basic, "[credential]").strip()
+
+
+def _check_remote(remote_url: str, token: str, *, need_token: bool) -> None:
+    if not _GITHUB_REMOTE_RE.match(remote_url or "") or ".." in remote_url:
+        raise HTTPException(400, "remote must be an https://github.com/<owner>/<repo>.git URL")
+    if (need_token and not token) or any(c.isspace() for c in token or ""):
+        raise HTTPException(400, "credential missing")
+
+
 async def push(pid: str, sha: str, remote_url: str, remote_branch: str, token: str) -> dict:
     """Push one commit to one branch of a GitHub repository. Never forced, never a tag, never another host.
 
@@ -268,22 +295,82 @@ async def push(pid: str, sha: str, remote_url: str, remote_branch: str, token: s
     sandboxes (which run in a different Docker daemon) cannot see this process. HTTPS is enabled for this call
     only; every other git invocation keeps all network protocols disabled.
     """
-    if not _GITHUB_REMOTE_RE.match(remote_url or "") or ".." in remote_url:
-        raise HTTPException(400, "remote must be an https://github.com/<owner>/<repo>.git URL")
+    _check_remote(remote_url, token, need_token=True)
     if not _SHA_RE.match(sha or ""):
         raise HTTPException(400, "sha must be a full commit id")
     check_branch(remote_branch)
-    if not token or any(c.isspace() for c in token):
-        raise HTTPException(400, "credential missing")
     await git(pid, None, "cat-file", "-e", f"{sha}^{{commit}}")
-    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    env = {"GIT_CONFIG_COUNT": "3",
-           "GIT_CONFIG_KEY_0": "protocol.https.allow", "GIT_CONFIG_VALUE_0": "always",
-           "GIT_CONFIG_KEY_1": "http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_1": f"Authorization: Basic {basic}",
-           "GIT_CONFIG_KEY_2": "credential.helper", "GIT_CONFIG_VALUE_2": ""}
     res = await git(pid, None, "push", "--porcelain", "--no-follow-tags", remote_url, f"{sha}:refs/heads/{remote_branch}",
-                    extra_env=env, timeout=170, check=False, cap=20_000)
-    detail = (res.out + "\n" + res.err).replace(token, "[credential]").replace(basic, "[credential]").strip()
+                    extra_env=_github_env(token), timeout=170, check=False, cap=20_000)
+    detail = _scrub(res.out + "\n" + res.err, token)
     if not res.ok:
         raise HTTPException(409, f"git push was rejected: {detail[-1500:]}")
     return {"pushed": True, "sha": sha, "remote_branch": remote_branch, "detail": detail[-600:]}
+
+
+def mirror_branch(branch: str) -> str:
+    return f"github/{branch}"
+
+
+async def fetch(pid: str, remote_url: str, branch: str, token: str) -> dict:
+    """Download one branch of a GitHub repository into the local mirror branch `github/<branch>`.
+
+    Only that mirror branch changes: no worktree, and not `main`. Tags and submodules are not fetched, and no
+    remote is recorded. The mirror is never checked out, so agents and sandboxes cannot write to it.
+    """
+    _check_remote(remote_url, token, need_token=False)
+    check_branch(branch)
+    mirror = mirror_branch(branch)
+    res = await git(pid, None, "fetch", "--no-tags", "--no-recurse-submodules", "--force", remote_url,
+                    f"+refs/heads/{branch}:refs/heads/{mirror}", extra_env=_github_env(token), timeout=600,
+                    check=False, cap=20_000)
+    if not res.ok:
+        raise HTTPException(409, f"git fetch failed: {_scrub(res.out + chr(10) + res.err, token)[-1500:]}")
+    sha = (await git(pid, None, "rev-parse", f"refs/heads/{mirror}")).out.strip()
+    return {"fetched": True, "mirror_branch": mirror, "sha": sha}
+
+
+async def relation(pid: str, base: str, head: str) -> dict:
+    """How two local branches relate: commits only on each side, and whether they share any history."""
+    check_branch(base), check_branch(head)
+    if not await branch_exists(pid, base) or not await branch_exists(pid, head):
+        return {"exists": False, "related": False, "ahead": 0, "behind": 0}
+    related = (await git(pid, None, "merge-base", base, head, check=False)).ok
+    count = lambda spec: git(pid, None, "rev-list", "--count", spec, check=False)  # noqa: E731
+    ahead, behind = await count(f"{base}..{head}"), await count(f"{head}..{base}")
+    sha = lambda ref: git(pid, None, "rev-parse", f"refs/heads/{ref}")  # noqa: E731
+    return {"exists": True, "related": related, "ahead": int(ahead.out.strip() or 0), "behind": int(behind.out.strip() or 0),
+            "base_sha": (await sha(base)).out.strip(), "head_sha": (await sha(head)).out.strip()}
+
+
+async def _pristine_main(pid: str) -> bool:
+    """True while `main` holds nothing but the platform's own bootstrap commits and a clean worktree."""
+    commits = await log(pid, "main", 5)
+    if len(commits) > 2 or any(c["email"] != PLATFORM_AUTHOR[1] for c in commits):
+        return False
+    return bool((await status(pid, "main")).get("clean"))
+
+
+async def adopt(pid: str, branch: str, expected_sha: str) -> dict:
+    """Bring `main` up to the mirror of a GitHub branch, without ever discarding work.
+
+    Fast-forwards when `main` is behind the mirror. When `main` is still just the platform's bootstrap commits
+    (a new project), it is restarted from the mirror so the project shares GitHub's history. Anything else is
+    refused: diverged work must be published as a pull request, not overwritten.
+    """
+    mirror = mirror_branch(check_branch(branch))
+    if not await branch_exists(pid, mirror):
+        raise HTTPException(409, "nothing has been fetched from GitHub yet")
+    sha = (await git(pid, None, "rev-parse", f"refs/heads/{mirror}")).out.strip()
+    if not _SHA_RE.match(expected_sha or "") or sha != expected_sha:
+        raise HTTPException(409, "the fetched commit changed since it was reviewed; fetch and review again")
+    if (await git(pid, None, "merge-base", "--is-ancestor", "main", mirror, check=False)).ok:
+        await git(pid, "main", "merge", "--ff-only", mirror)
+        mode = "fast_forward"
+    elif await _pristine_main(pid):
+        await git(pid, "main", "reset", "--hard", mirror)
+        await git(pid, "main", "clean", "-fdq", check=False)
+        mode = "started_from_github"
+    else:
+        raise HTTPException(409, "local main has work that is not on GitHub; it will not be overwritten")
+    return {"mode": mode, "sha": sha}

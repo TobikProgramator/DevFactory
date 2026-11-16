@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import useSWR from "swr";
@@ -62,7 +63,10 @@ export default function NewProjectPage() {
   return (
     <form onSubmit={submit} className="max-w-3xl">
       <PageHeader title="New project" description="Describe what to build. The Project Manager turns this into a requirements document; nothing runs until you start the workflow."
-        actions={<Button type="button" onClick={() => setForm((f) => ({ ...f, ...EXAMPLE }))}>Fill with the finance dashboard example</Button>} />
+        actions={<>
+          <Link href="/projects/import" className="inline-flex h-8 items-center rounded-md px-3 text-sm text-muted hover:bg-raised hover:text-ink">Start from a GitHub repository instead</Link>
+          <Button type="button" onClick={() => setForm((f) => ({ ...f, ...EXAMPLE }))}>Fill with the finance dashboard example</Button>
+        </>} />
       {system && !system.llm_ready && (
         <Notice tone="amber" className="mb-4">
           No model provider has an API key yet. You can create the project now, but agents cannot run until you add a key under Settings.

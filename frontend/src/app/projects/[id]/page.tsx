@@ -37,6 +37,7 @@ export default function ProjectPage() {
   const { data: project, error } = useSWR<ProjectDetail>(`/projects/${id}`, { refreshInterval: 8000 });
   const { data: tasks } = useSWR<Task[]>(tab === "issues" ? `/tasks?project_id=${id}` : null, { refreshInterval: 8000 });
   const { data: reviews } = useSWR<Review[]>(`/projects/${id}/git/reviews`);
+  const { data: gh } = useSWR<{ connection: { full_name: string } | null }>(`/projects/${id}/github`, { revalidateOnFocus: false });
   const { data: agents } = useSWR<AgentInfo[]>(`/agents?project_id=${id}`, { refreshInterval: 5000 });
 
   if (error) return <ErrorNote error={error} />;
@@ -57,7 +58,14 @@ export default function ProjectPage() {
               <span className="min-w-0 truncate font-semibold text-ink">{project.name}</span>
               <span className="rounded-full border border-line px-2 py-0.5 text-xs"><Status status={project.is_running ? "running" : project.status} /></span>
             </h1>
-            <p className="mt-1 font-mono text-xs text-faint">{project.slug}</p>
+            <p className="mt-1 flex flex-wrap items-center gap-x-3 font-mono text-xs text-faint">
+              {project.slug}
+              {gh?.connection && (
+                <button onClick={() => go("github")} className="flex items-center gap-1 text-muted hover:text-ink" title="Connected GitHub repository">
+                  <Github className="h-3.5 w-3.5" aria-hidden />{gh.connection.full_name}
+                </button>
+              )}
+            </p>
           </div>
           <WorkflowControls project={project} size="sm" />
         </div>

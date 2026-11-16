@@ -63,13 +63,19 @@ exact value the answer is 428 and nothing is sent to GitHub. `P` stands for `/ap
 | GET | `/api/github/status` | Whether GitHub is configured and linked, granted scopes, credential state |  |
 | POST | `/api/github/verify` | Ask GitHub whether the stored credential still works |  |
 | GET | `/api/github/repos` | Repositories the account can reach (`q`, `visibility`, `page`, `per_page`) |  |
-| POST | `/api/github/repos` | Create an empty repository | `create <private\|public> repository <login>/<name>` |
+| GET | `/api/github/owners` | Accounts a repository can be created under, and the initialisation templates offered |  |
+| POST | `/api/github/repos` | Create a repository (`owner`, `name`, `private`, `description`, `readme`, `gitignore_template`, `license_template`) | `create <private\|public> repository <owner>/<name>` |
+| POST | `/api/github/import` | Create a project from a repository: connect it, download the default branch and start local `main` from it (`owner`, `name`, `project_name`, `task`) | `import <owner>/<repo> as a new project` |
 | DELETE | `/api/github/access` | Delete and revoke the stored credential | `remove repository access` |
 | DELETE | `/api/github/link` | Unlink GitHub (refused if it is the only sign-in method) | `unlink github` |
-| GET | `P` | Connection, webhook and the caller's GitHub state |  |
+| GET | `P` | Connection, how local `main` relates to the last fetch (`local`), webhook and the caller's GitHub state |  |
 | PUT | `P` | Connect a repository (`owner`, `name`) | `connect <owner>/<repo>` |
 | DELETE | `P` | Disconnect | `disconnect <owner>/<repo>` |
 | POST | `P/sync` | Refresh stored metadata from GitHub |  |
+| POST | `P/fetch` | Download the default branch into the local mirror branch `github/<branch>`; changes nothing else |  |
+| POST | `P/update-main` | Fast-forward local `main` to the fetched commit `sha` (or start an empty project from it). Refused if `main` has other work or a workflow is running | `update local main to <repo>@<first 12 of commit>` |
+| GET | `P/summary` | Open issues and pull requests, latest workflow run and Pages status, live |  |
+| GET | `P/published` | Open pull requests from `devfactory/*` branches with their checks and reviews |  |
 | GET | `P/branches`, `P/commits`, `P/commits/{sha}`, `P/contents` | Browse code |  |
 | GET | `P/issues`, `P/issues/meta`, `P/issues/{n}` | Issues, labels, milestones, assignees, comments |  |
 | POST | `P/issues` | Create an issue | `create issue in <repo>` |

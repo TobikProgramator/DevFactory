@@ -29,7 +29,9 @@ from ..core.events import emit
 from ..core.logging import get_logger
 from ..core.security import decrypt_secret, encrypt_secret
 from ..execution.client import RunnerError, get_runner
-from ..models import GitHubDelivery, GitHubRepoConnection, GitHubWebhook, Project, User, UserIdentity
+from ..models import (GitHubDelivery, GitHubRepoConnection, GitHubWebhook, Project, ProjectConfig, ProjectRequirement,
+                      User, UserIdentity)
+from ..orchestrator import manager
 from ..services import github as gh
 from ..services.github import GitHub, GitHubError
 from .deps import audit, current_user, get_project
@@ -247,26 +249,62 @@ async def list_repos(q: str = Query("", max_length=100), page: int = Query(1, ge
     return {**res, "items": items}
 
 
+GITIGNORE_TEMPLATES = ("Node", "Python", "Go", "Rust", "Java", "Ruby")
+LICENSE_TEMPLATES = ("mit", "apache-2.0", "gpl-3.0", "bsd-3-clause", "unlicense")
+
+
+@router.get("/github/owners")
+async def owners(db: AsyncSession = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    """Accounts a new repository could be created under: the linked account, and organisations GitHub lists for
+    it. Organisations with private membership are only listed when the grant includes read:org, which DevFactory
+    does not request; `complete` says whether the list can be relied on."""
+    client = await github_for(db, user)
+    me = await client.get("/user")
+    items = [{"login": me.get("login"), "type": "user"}]
+    complete = True
+    try:
+        orgs = await client.page("/user/orgs", 1, 50)
+        items += [{"login": o.get("login"), "type": "organization"} for o in orgs["items"] if o.get("login")]
+        complete = "read:org" in (client.scopes or set())
+    except GitHubError:
+        complete = False
+    return {"items": items, "organizations_complete": complete,
+            "gitignore_templates": list(GITIGNORE_TEMPLATES), "license_templates": list(LICENSE_TEMPLATES)}
+
+
 class RepoCreate(Confirmed):
+    owner: str | None = None  # the linked account when omitted, otherwise an organisation it belongs to
     name: str = Field(min_length=1, max_length=100)
     private: bool = True
     description: str = Field("", max_length=350)
+    # Initialisation gives the repository a first commit. Leave all three off for an empty repository, which
+    # is what an existing DevFactory project needs in order to publish its own history.
+    readme: bool = False
+    gitignore_template: Literal["Node", "Python", "Go", "Rust", "Java", "Ruby"] | None = None
+    license_template: Literal["mit", "apache-2.0", "gpl-3.0", "bsd-3-clause", "unlicense"] | None = None
 
 
 @router.post("/github/repos", status_code=201)
 async def create_repo(body: RepoCreate, request: Request, db: AsyncSession = Depends(get_db),
                       user: User = Depends(current_user)) -> dict:
-    """Create an empty repository under the linked account. Nothing is pushed to it."""
+    """Create a repository under the linked account or one of its organisations. Nothing is pushed to it."""
     gh.check_repo(body.name)
     ident = await _identity(db, user)
     client = await github_for(db, user)
+    owner = gh.check_owner(body.owner) if body.owner else ident.login
     visibility = "private" if body.private else "public"
-    require_confirmation(body.confirm, f"create {visibility} repository {ident.login}/{body.name}")
-    r = await client.post("/user/repos", {"name": body.name, "private": body.private, "description": body.description,
-                                          "auto_init": False})
+    require_confirmation(body.confirm, f"create {visibility} repository {owner}/{body.name}")
+    payload: dict[str, Any] = {"name": body.name, "private": body.private, "description": body.description,
+                               "auto_init": bool(body.readme or body.gitignore_template or body.license_template)}
+    if body.gitignore_template:
+        payload["gitignore_template"] = body.gitignore_template
+    if body.license_template:
+        payload["license_template"] = body.license_template
+    personal = owner.lower() == (ident.login or "").lower()
+    r = await client.post("/user/repos" if personal else f"/orgs/{owner}/repos", payload)
     await audit(db, request, "github.repo_create", "github_repo", str(r.get("id")),
-                {"full_name": r.get("full_name"), "private": body.private})
-    return _repo_out(r)
+                {"full_name": r.get("full_name"), "private": body.private, "initialised": payload["auto_init"]})
+    return {**_repo_out(r), "initialised": payload["auto_init"]}
 
 
 # ------------------------------------------------------ project connection
@@ -284,6 +322,8 @@ async def get_connection(project: Project = Depends(get_project), db: AsyncSessi
     ident = await _identity(db, user)
     s = get_settings()
     return {"configured": s.github_configured, "connection": _conn_out(conn) if conn else None,
+            "local": await _local_state(project, conn) if conn else None,
+            "workflow_running": manager.is_running(str(project.id)),
             "webhook": _hook_out(hook), "webhooks_available": _webhook_base() is not None,
             "webhook_events": list(WEBHOOK_EVENTS),
             "viewer": {"linked": ident is not None, "login": ident.login if ident else None,
@@ -292,9 +332,113 @@ async def get_connection(project: Project = Depends(get_project), db: AsyncSessi
                        "credential_error": ident.token_error if ident else None}}
 
 
+async def _local_state(project: Project, conn: GitHubRepoConnection) -> dict:
+    """How the project's local `main` relates to what was last fetched from GitHub. Reads only the local
+    repository: GitHub is not contacted, so `fetched_sha` is as old as the last fetch."""
+    out = {"mirror_branch": None, "fetched_sha": None, "main_sha": None, "ahead": 0, "behind": 0, "relation": "not_fetched"}
+    if not conn.default_branch:
+        return {**out, "relation": "empty_remote"}
+    mirror = f"github/{conn.default_branch}"
+    try:
+        rel = await get_runner().git(str(project.id), "relation", base=mirror, head="main")
+    except RunnerError:
+        return {**out, "relation": "unavailable"}
+    if not rel.get("exists"):
+        return out
+    ahead, behind = rel["ahead"], rel["behind"]
+    relation = ("unrelated" if not rel["related"] else "in_sync" if not ahead and not behind
+                else "local_ahead" if not behind else "behind" if not ahead else "diverged")
+    return {"mirror_branch": mirror, "fetched_sha": rel["base_sha"], "main_sha": rel["head_sha"], "ahead": ahead,
+            "behind": behind, "relation": relation}
+
+
+async def _fetch_default(c: "Ctx", token: str) -> dict:
+    """Fetch the repository's default branch into the local mirror branch. Changes nothing else."""
+    try:
+        return await get_runner().git(str(c.project.id), "fetch", branch=c.conn.default_branch, token=token,
+                                      remote_url=f"https://github.com/{c.conn.owner}/{c.conn.name}.git")
+    except RunnerError as e:
+        raise HTTPException(502 if e.status >= 500 else 409, f"Fetching from GitHub failed: {e.detail.replace(token, '[credential]')[:600]}")
+
+
+async def _token(db: AsyncSession, user: User) -> str:
+    ident = await _identity(db, user)
+    token = decrypt_secret(ident.access_token_encrypted) if ident and ident.access_token_encrypted else None
+    if not token:
+        raise GitHubError(409, "no_repository_access", "Grant repository access in Settings → Integrations.")
+    return token
+
+
 class ConnectIn(Confirmed):
     owner: str
     name: str
+
+
+IMPORT_NOTE = (
+    "This project starts from an existing codebase imported from the GitHub repository {repo} (branch {branch}, "
+    "commit {sha}). The code is already in the repository. Read it before planning, keep its structure, "
+    "conventions and technology choices, and limit changes to what the request asks for. Do not re-scaffold or "
+    "rewrite the project.")
+
+
+class ImportIn(Confirmed):
+    owner: str
+    name: str
+    project_name: str | None = Field(None, min_length=2, max_length=120)
+    # What the agents should do with the code. Becomes the project's description: the brief for the workflow.
+    task: str = Field("", max_length=20_000)
+
+
+@router.post("/github/import", status_code=201)
+async def import_repo(body: ImportIn, request: Request, db: AsyncSession = Depends(get_db),
+                      user: User = Depends(current_user)) -> dict:
+    """Create a DevFactory project from a GitHub repository: connect it, download its default branch and start
+    the project's local `main` from that commit, so work done here shares history with GitHub and can go back as
+    a pull request. Nothing on GitHub changes."""
+    from .projects import slugify  # local import: projects imports nothing from here, but keep module load simple
+
+    owner, name = gh.check_owner(body.owner), gh.check_repo(body.name)
+    require_confirmation(body.confirm, f"import {owner}/{name} as a new project")
+    client = await github_for(db, user)
+    token = await _token(db, user)
+    r = await client.get(f"/repos/{owner}/{name}")
+    full, branch = r.get("full_name") or f"{owner}/{name}", r.get("default_branch")
+    title = " ".join((body.project_name or name).split())[:120]
+    base = slugify(title)
+    slug, n = base, 1
+    while (await db.execute(select(Project.id).where(Project.slug == slug))).first():
+        n += 1
+        slug = f"{base}-{n}"
+    task = body.task.strip() or f"Imported from the GitHub repository {full}. Describe the change you want before starting the workflow."
+    project = Project(owner_id=user.id, name=title, slug=slug, description=task, status="draft")
+    db.add(project)
+    await db.flush()
+    db.add(ProjectConfig(project_id=project.id, services=[]))
+    conn = GitHubRepoConnection(project_id=project.id, connected_by=user.id)
+    _apply_repo(conn, r)
+    db.add(conn)
+    await audit(db, request, "github.repo_import", "project", str(project.id), {"repo": full, "repo_id": conn.repo_id})
+    await db.commit()
+
+    pid, imported, problem, sha = str(project.id), False, None, None
+    try:
+        runner = get_runner()
+        await runner.init_project(pid)
+        if branch and r.get("size", 0) > 0 or (branch and await client.get_or_none(f"/repos/{owner}/{name}/branches/{branch}")):
+            fetched = await runner.git(pid, "fetch", branch=branch, token=token, remote_url=f"https://github.com/{owner}/{name}.git")
+            sha = fetched["sha"]
+            await runner.git(pid, "adopt", branch=branch, sha=sha)
+            imported = True
+        else:
+            problem = "The GitHub repository is empty, so there was no code to import."
+    except RunnerError as e:
+        problem = f"The project was created and connected, but the code could not be imported: {e.detail.replace(token, '[credential]')[:400]}"
+    if imported:
+        db.add(ProjectRequirement(project_id=project.id, kind="constraints",
+                                  content=IMPORT_NOTE.format(repo=full, branch=branch, sha=sha[:12])))
+        await db.commit()
+    await emit("project_created", f"Project created from {full}" + ("" if imported else " (no code imported)"), project_id=project.id)
+    return {"id": pid, "slug": slug, "repo": full, "imported": imported, "sha": sha, "branch": branch, "problem": problem}
 
 
 @router.put(P)
@@ -343,6 +487,93 @@ async def sync(c: Ctx = Depends(ctx), db: AsyncSession = Depends(get_db)) -> dic
     _apply_repo(c.conn, r)
     await db.flush()
     return _conn_out(c.conn)
+
+
+@router.post(P + "/fetch")
+async def fetch_from_github(request: Request, c: Ctx = Depends(ctx), db: AsyncSession = Depends(get_db),
+                            user: User = Depends(current_user)) -> dict:
+    """Download the default branch into the local mirror branch `github/<branch>`. The project's `main`, its
+    worktrees and GitHub are all left as they are; this only refreshes what DevFactory knows GitHub has."""
+    r = await c.gh.get(f"/repositories/{c.conn.repo_id}")
+    _apply_repo(c.conn, r)
+    await db.flush()
+    if not c.conn.default_branch or r.get("size") == 0 and not await c.gh.get_or_none(f"{c.repo}/branches/{c.conn.default_branch}"):
+        return {"fetched": False, "reason": "The GitHub repository is empty.", "local": await _local_state(c.project, c.conn)}
+    res = await _fetch_default(c, await _token(db, user))
+    await audit(db, request, "github.fetch", "project", str(c.project.id), {"repo": c.full, "sha": res.get("sha")})
+    return {"fetched": True, "sha": res.get("sha"), "local": await _local_state(c.project, c.conn)}
+
+
+class UpdateMainIn(Confirmed):
+    sha: str  # the fetched commit the person reviewed
+
+
+@router.post(P + "/update-main")
+async def update_main(body: UpdateMainIn, request: Request, c: Ctx = Depends(ctx), db: AsyncSession = Depends(get_db)) -> dict:
+    """Move local `main` to the fetched GitHub commit: a fast-forward, or the starting point of a new project.
+    Refused when `main` has work GitHub does not have, and while agents are working."""
+    sha = gh.check_sha(body.sha)
+    require_confirmation(body.confirm, f"update local main to {c.full}@{sha[:12]}")
+    if manager.is_running(str(c.project.id)):
+        raise HTTPException(409, "Agents are working in this project. Pause or wait for the workflow before updating main.")
+    try:
+        res = await get_runner().git(str(c.project.id), "adopt", branch=c.conn.default_branch or "", sha=sha)
+    except RunnerError as e:
+        raise HTTPException(502 if e.status >= 500 else 409, e.detail[:600])
+    await audit(db, request, "github.update_main", "project", str(c.project.id), {"repo": c.full, **res})
+    await emit("github_main_updated", f"Local main updated from {c.full} ({res['mode'].replace('_', ' ')})",
+               project_id=c.project.id, payload=res)
+    return {**res, "local": await _local_state(c.project, c.conn)}
+
+
+@router.get(P + "/summary")
+async def summary(c: Ctx = Depends(ctx)) -> dict:
+    """Current activity at a glance, straight from GitHub. A part GitHub refuses is reported as unavailable
+    rather than guessed."""
+    async def part(call):
+        try:
+            return await call
+        except GitHubError as e:
+            return {"unavailable": e.message}
+
+    repo = await part(c.gh.get(f"/repositories/{c.conn.repo_id}"))
+    pulls_ = await part(c.gh.page(f"{c.repo}/pulls", 1, 50, state="open"))
+    runs_ = await part(c.gh.page(f"{c.repo}/actions/runs", 1, 1, key="workflow_runs"))
+    site = await part(c.gh.get_or_none(f"{c.repo}/pages"))
+    open_prs = None if "unavailable" in pulls_ else len(pulls_["items"])
+    return {"fetched_at": gh.now().isoformat(),
+            "open_pulls": open_prs, "open_pulls_more": bool(pulls_.get("has_next")),
+            # GitHub counts pull requests as issues; subtract the ones we can see.
+            "open_issues": None if "unavailable" in repo or open_prs is None else max(0, (repo.get("open_issues_count") or 0) - open_prs),
+            "pushed_at": None if "unavailable" in repo else repo.get("pushed_at"),
+            "latest_run": None if "unavailable" in runs_ or not runs_["items"] else _run_out(runs_["items"][0]),
+            "pages": None if site is None else ({"unavailable": True} if "unavailable" in site else {"status": site.get("status"), "url": site.get("html_url")})}
+
+
+@router.get(P + "/published")
+async def published(c: Ctx = Depends(ctx)) -> dict:
+    """Open pull requests whose branch DevFactory pushed (`devfactory/...`), with their review and CI state as
+    GitHub reports it right now. What happens to them next is the person's decision."""
+    res = await c.gh.page(f"{c.repo}/pulls", 1, 50, state="open")
+    mine = [p for p in res["items"] if str((p.get("head") or {}).get("ref", "")).startswith("devfactory/")][:5]
+    out = []
+    for p in mine:
+        sha, n = (p.get("head") or {}).get("sha"), p.get("number")
+        checks = await c.gh.page(f"{c.repo}/commits/{sha}/check-runs", 1, 50, key="check_runs")
+        reviews = await c.gh.page(f"{c.repo}/pulls/{n}/reviews", 1, 50)
+        runs_ = [_check_out(r) for r in checks["items"]]
+        latest: dict[str, str] = {}
+        for r in reviews["items"]:
+            login = (r.get("user") or {}).get("login")
+            if login and r.get("state") in ("APPROVED", "CHANGES_REQUESTED"):
+                latest[login] = r["state"]
+        failing = [r for r in runs_ if r["status"] == "completed" and r["conclusion"] in ("failure", "timed_out", "cancelled", "action_required")]
+        pending = [r for r in runs_ if r["status"] != "completed"]
+        ci = "none" if not runs_ else "failing" if failing else "running" if pending else "passing"
+        out.append({**_pr_out(p), "ci": ci, "checks_total": len(runs_), "checks_failing": len(failing),
+                    "approvals": sum(1 for v in latest.values() if v == "APPROVED"),
+                    "changes_requested": sum(1 for v in latest.values() if v == "CHANGES_REQUESTED")})
+    return {"fetched_at": gh.now().isoformat(), "items": out}
 
 
 # -------------------------------------------------------------------- code
@@ -912,10 +1143,14 @@ async def _publish_plan(c: Ctx, branch: str, remote_branch: str | None) -> dict:
     runner, pid = get_runner(), str(c.project.id)
     try:
         local = {b["name"]: b for b in (await runner.git(pid, "branches"))["branches"]}
-        if branch not in local:
-            raise HTTPException(404, f"The project has no local branch named {branch}.")
-        log_ = (await runner.git(pid, "log", ref=branch, limit=20))["commits"]
-        diff = await runner.git(pid, "diff", base="main", head=branch, stat_only=True) if branch != "main" else None
+        if branch not in local or branch.startswith("github/"):
+            raise HTTPException(404, f"The project has no publishable local branch named {branch}.")
+        mirror = f"github/{c.conn.default_branch}" if c.conn.default_branch else None
+        rel = await runner.git(pid, "relation", base=mirror, head=branch) if mirror and mirror in local else {"exists": False}
+        # Compare with what GitHub has when that is known and shares history; otherwise with local main.
+        compare = mirror if rel.get("exists") and rel.get("related") else ("main" if branch != "main" else None)
+        log_ = (await runner.git(pid, "log", ref=f"{compare}..{branch}" if compare == mirror and compare else branch, limit=30))["commits"]
+        diff = await runner.git(pid, "diff", base=compare, head=branch, stat_only=True) if compare else None
     except RunnerError as e:
         raise HTTPException(e.status if e.status < 500 else 502, e.detail)
     repo = await c.gh.get(f"/repositories/{c.conn.repo_id}")
@@ -935,7 +1170,9 @@ async def _publish_plan(c: Ctx, branch: str, remote_branch: str | None) -> dict:
             "remote_exists": existing is not None, "remote_sha": ((existing or {}).get("commit") or {}).get("sha"),
             "empty_repository": (repo.get("size") == 0 and existing is None), "blocked": blocked,
             "commits": log_, "diff": diff, "confirm": f"push {c.full}:{remote}@{sha[:12]}",
-            "local_branches": sorted(local)}
+            "compare_base": compare, "shares_history": bool(rel.get("exists") and rel.get("related")),
+            "fetched": bool(rel.get("exists")),
+            "local_branches": sorted(b for b in local if not b.startswith("github/"))}
 
 
 @router.get(P + "/publish")

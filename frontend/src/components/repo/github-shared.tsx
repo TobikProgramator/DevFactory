@@ -21,14 +21,19 @@ export type Webhook = {
   last_event: string | null; last_delivery_at: string | null; last_error: string | null;
 };
 export type Viewer = { linked: boolean; login: string | null; has_credential: boolean; scopes: string[]; credential_error: string | null };
+/** How local `main` relates to the last fetch of GitHub's default branch. */
+export type LocalState = {
+  mirror_branch: string | null; fetched_sha: string | null; main_sha: string | null; ahead: number; behind: number;
+  relation: "not_fetched" | "empty_remote" | "unavailable" | "unrelated" | "in_sync" | "local_ahead" | "behind" | "diverged";
+};
 export type ProjectGitHub = {
-  configured: boolean; connection: Connection | null; webhook: Webhook | null; webhooks_available: boolean;
-  webhook_events: string[]; viewer: Viewer;
+  configured: boolean; connection: Connection | null; local: LocalState | null; workflow_running: boolean;
+  webhook: Webhook | null; webhooks_available: boolean; webhook_events: string[]; viewer: Viewer;
 };
 export type Repo = {
   id: number; owner: string; name: string; full_name: string; private: boolean; description: string | null;
   default_branch: string | null; html_url: string; archived: boolean; fork: boolean; language: string | null;
-  pushed_at: string | null; permissions: Record<string, boolean>; connected_project_id?: string | null;
+  pushed_at: string | null; permissions: Record<string, boolean>; connected_project_id?: string | null; initialised?: boolean;
 };
 
 /* --------------------------------------------------------- confirmations */
