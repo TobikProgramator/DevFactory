@@ -123,7 +123,11 @@ async def size_and_plan(project_id: str, wf_id: uuid.UUID, rnd) -> None:
         "independent parts, make them separate tasks with no dependency between them, on different files, so "
         "they are worked on at the same time.\n"
         + ONE_TASK_RULE +
-        "- Set each task's complexity honestly (S, M or L): harder tasks are given more reasoning effort.\n"
+        "- Set each task's complexity honestly (S, M or L): it decides how much investigation, verification and "
+        "reasoning effort the engineer puts in. S is a change you could describe in a sentence and check with "
+        "the existing tests.\n"
+        "- In `relevant_files`, list the exact paths the engineer will need (the files to change and their "
+        "tests). They are handed those files up front, which saves them looking.\n"
         "- If the repository has no root devfactory.json manifest with a working test command, have a task add "
         "it, because the platform verifies `main` with it.\n- Keys: T-001, T-002...\n\n"
         + client_request(project, rnd.request))

@@ -232,3 +232,34 @@ def test_a_round_involves_only_the_specialists_it_needs():
     assert not any(quick.needs(r) for r in ("project_manager", "software_architect", "ui_ux_designer", "security_engineer"))
     partial = Round(number=2, request="x", mode="full", team=frozenset({"software_architect"}))
     assert partial.needs("software_architect") and not partial.needs("project_manager") and not partial.needs("security_engineer")
+
+
+def test_an_engineers_instructions_are_proportionate_to_the_task():
+    from types import SimpleNamespace as NS
+
+    from app.orchestrator.tasks import review_brief, task_brief
+
+    def task(complexity):
+        return NS(key="C3-T-001", title="Make the background green", description="Change the body background.",
+                  acceptance_criteria=["The background is green"], relevant_files=["style.css"], branch="task/x",
+                  complexity=complexity, review_feedback=None, iterations=1, agent_role="frontend_engineer")
+
+    small = task_brief(task("S"), [], [], {"style.css": "body { background: red; }"}, design_docs=False)
+    assert "Your task: C3-T-001" in small and "small task" in small
+    assert '<file path="style.css">\nbody { background: red; }\n</file>' in small and "do not need to read" in small
+    for skipped in ("Do not read planning documents", "Do not commit", "only if the tests"):
+        assert skipped in small
+    assert "read_document" not in small  # no stale architecture to send a small task off to read
+
+    medium = task_brief(task("M"), [], [], None, design_docs=False)
+    assert "small task" not in medium and "several files in one turn" in medium and "read_document" not in medium
+    large = task_brief(task("L"), [], [], None, design_docs=True)
+    assert "the architecture (read_document)" in large and "thoroughly" in large and "<file" not in large
+
+    retry = task("S")
+    retry.review_feedback, retry.iterations = "The test does not assert the colour.", 2
+    assert "This is attempt 2" in task_brief(retry, [], [], None) and "The test does not assert" in task_brief(retry, [], [], None)
+
+    diff = {"stat": "style.css | 2 +-", "patch": "-red\n+green"}
+    assert "small change and the diff above is all of it" in review_brief(task("S"), {"status": "done"}, diff)
+    assert "small change" not in review_brief(task("L"), {"status": "done"}, diff)
