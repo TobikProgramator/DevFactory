@@ -12,7 +12,7 @@ from ..models import (AgentRun, ApiUsage, AuditEvent, Event, Project, ProviderCo
 from ..orchestrator.tasks import set_global_concurrency
 from ..providers import pricing, registry
 from ..schemas import EventOut, SettingsIn
-from .deps import audit, current_user
+from .deps import audit, current_user, require_admin
 from .projects import project_summaries
 
 router = APIRouter(tags=["system"])
@@ -116,7 +116,7 @@ async def get_settings_api(db: AsyncSession = Depends(get_db), user: User = Depe
 
 @router.put("/settings")
 async def put_settings(body: SettingsIn, request: Request, db: AsyncSession = Depends(get_db),
-                       user: User = Depends(current_user)) -> dict:
+                       user: User = Depends(require_admin)) -> dict:
     current = await load_settings(db)
     if body.max_concurrent_agents is not None:
         current["max_concurrent_agents"] = body.max_concurrent_agents
@@ -135,7 +135,7 @@ async def put_settings(body: SettingsIn, request: Request, db: AsyncSession = De
 
 @router.get("/audit")
 async def audit_log(limit: int = Query(200, le=1000), db: AsyncSession = Depends(get_db),
-                    user: User = Depends(current_user)) -> list[dict]:
+                    user: User = Depends(require_admin)) -> list[dict]:
     rows = (await db.execute(select(AuditEvent, User.username).join(User, User.id == AuditEvent.user_id, isouter=True)
                              .order_by(AuditEvent.created_at.desc()).limit(limit))).all()
     return [{"id": str(a.id), "action": a.action, "target_type": a.target_type, "target_id": a.target_id,

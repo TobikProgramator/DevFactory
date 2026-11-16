@@ -92,12 +92,12 @@ export function FileBrowser({ projectId, slug, worktrees }: { projectId: string;
           </select>
         </label>
         <nav aria-label="File path" className="flex min-w-0 flex-wrap items-center gap-1 font-mono text-sm">
-          <button onClick={() => setPath(null)} className={cn("font-semibold", crumbs.length ? "text-violet hover:underline" : "text-ink")}>{slug}</button>
+          <button onClick={() => setPath(null)} className={cn("font-semibold", crumbs.length ? "text-accent hover:underline" : "text-ink")}>{slug}</button>
           {crumbs.map((c, i) => (
             <React.Fragment key={i}>
               <span className="text-faint">/</span>
               {i === crumbs.length - 1 ? <span className="font-semibold text-ink">{c}</span>
-                : <button onClick={() => setPath(crumbs.slice(0, i + 1).join("/"))} className="text-violet hover:underline">{c}</button>}
+                : <button onClick={() => setPath(crumbs.slice(0, i + 1).join("/"))} className="text-accent hover:underline">{c}</button>}
             </React.Fragment>
           ))}
         </nav>
@@ -124,7 +124,7 @@ export function FileBrowser({ projectId, slug, worktrees }: { projectId: string;
             <tbody>
               {dir && (
                 <tr className="border-b border-line/70">
-                  <td colSpan={3} className="px-3.5 py-1.5"><button onClick={() => setPath(dir.split("/").slice(0, -1).join("/") || null)} className="font-mono text-muted hover:text-violet">..</button></td>
+                  <td colSpan={3} className="px-3.5 py-1.5"><button onClick={() => setPath(dir.split("/").slice(0, -1).join("/") || null)} className="font-mono text-muted hover:text-accent">..</button></td>
                 </tr>
               )}
               {children.map((c) => {
@@ -132,7 +132,7 @@ export function FileBrowser({ projectId, slug, worktrees }: { projectId: string;
                 return (
                   <tr key={c.path} className="border-b border-line/70 last:border-0 hover:bg-raised/40">
                     <td className="w-[40%] px-3.5 py-1.5">
-                      <button onClick={() => setPath(c.path)} className="flex max-w-full items-center gap-2 text-left hover:text-violet hover:underline">
+                      <button onClick={() => setPath(c.path)} className="flex max-w-full items-center gap-2 text-left hover:text-accent hover:underline">
                         {c.type === "dir" ? <Folder className="h-4 w-4 shrink-0 fill-blue/20 text-blue/80" aria-hidden /> : <FileCode2 className="h-4 w-4 shrink-0 text-faint" aria-hidden />}
                         <span className="truncate">{name}</span>
                         {dirty.get(c.path) && <span className="rounded bg-amber/10 px-1 font-mono text-2xs text-amber" title="Uncommitted change">{dirty.get(c.path)}</span>}
@@ -164,7 +164,7 @@ function LastCommitCells({ projectId, path, onOpen }: { projectId: string; path:
   return (
     <>
       <td className="max-w-0 px-3.5 py-1.5 max-sm:hidden">
-        {c ? <button onClick={() => onOpen(c.sha)} className="block max-w-full truncate text-left text-muted hover:text-violet hover:underline">{c.subject}</button>
+        {c ? <button onClick={() => onOpen(c.sha)} className="block max-w-full truncate text-left text-muted hover:text-accent hover:underline">{c.subject}</button>
           : <span className="text-faint">{data ? "Not committed on main" : ""}</span>}
       </td>
       <td className="whitespace-nowrap px-3.5 py-1.5 text-right text-xs text-faint">{c ? timeAgo(c.date) : ""}</td>

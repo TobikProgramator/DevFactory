@@ -1,26 +1,10 @@
-"""Password hashing, session tokens and at-rest encryption of provider credentials."""
+"""Session tokens and at-rest encryption of provider credentials."""
 import hashlib
 import secrets
 
-from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
 from cryptography.fernet import Fernet, InvalidToken
 
 from .config import get_settings
-
-_hasher = PasswordHasher()
-
-
-def hash_password(password: str) -> str:
-    return _hasher.hash(password)
-
-
-def verify_password(password: str, hashed: str) -> bool:
-    try:
-        return _hasher.verify(hashed, password)
-    except (VerifyMismatchError, Exception):
-        return False
-
 
 def new_token() -> str:
     return secrets.token_urlsafe(32)

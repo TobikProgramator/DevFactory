@@ -13,6 +13,7 @@ exit codes. Without a model provider configured, workflows pause and say so.
 - Docker Desktop (or Docker Engine) with Compose v2, at least 8 GB of memory available to Docker
 - About 6 GB of disk for images
 - An API key for Anthropic or OpenAI, or an OpenAI-compatible endpoint, to run agents
+- A Google OAuth client for sign-in (free; see below)
 
 ## Start
 
@@ -24,7 +25,28 @@ exit codes. Without a model provider configured, workflows pause and say so.
 docker compose up -d --build
 ```
 
-Then open http://localhost:3000 and create the administrator account.
+Then open http://localhost:3000 and sign in with Google.
+
+### Set up Google sign-in
+
+There are no passwords: you sign in with a Google account, and only addresses you list are let in.
+
+1. In the [Google Cloud console](https://console.cloud.google.com/apis/credentials), create an OAuth client
+   ID of type **Web application** (set up the OAuth consent screen first if asked; "External" in testing mode
+   with yourself as a test user is enough).
+2. Add the authorised redirect URI `http://localhost:3000/api/auth/google/callback`.
+3. Put the client ID and secret, and the addresses allowed to sign in, in `.env`:
+
+   ```bash
+   GOOGLE_CLIENT_ID=1234-abc.apps.googleusercontent.com
+   GOOGLE_CLIENT_SECRET=GOCSPX-...
+   ALLOWED_EMAILS=you@gmail.com
+   ```
+
+4. `docker compose up -d backend` and sign in.
+
+The first sign-in creates the administrator account. On an installation that had a password account, the
+first allowed Google sign-in takes over that account with its projects and settings.
 
 The first start builds the sandbox image inside the isolated Docker daemon, which takes several minutes. The
 "Sandbox" lamp in the top bar turns green when it is ready; the Execution environments page shows progress.
@@ -105,6 +127,8 @@ scripts/     setup.sh
 |---|---|
 | `POSTGRES_PASSWORD`, `RUNNER_TOKEN`, `DEVFACTORY_SECRET_KEY` | Generated local secrets. The secret key encrypts stored provider keys; keep it if you keep the database. |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL` | Optional provider credentials from the environment. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google OAuth client used for sign-in. Required. |
+| `ALLOWED_EMAILS` | Comma-separated Google addresses allowed to sign in. Required. |
 | `AUTO_RESUME_WORKFLOWS` | `true` resumes interrupted workflows automatically when the backend starts. |
 
 Ports, all bound to 127.0.0.1: 3000 (UI), 8000 (API and WebSocket), 4100–4119 (project previews).

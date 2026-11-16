@@ -57,7 +57,7 @@ export default function AgentPage() {
             <p className="mb-2 text-sm font-semibold">Projects</p>
             <ul className="space-y-1">
               {projectIds.map((id) => (
-                <li key={id}><Link href={`/projects/${id}`} className="block truncate text-sm text-violet hover:underline">{names[id] ?? "Deleted project"}</Link></li>
+                <li key={id}><Link href={`/projects/${id}`} className="block truncate text-sm text-accent hover:underline">{names[id] ?? "Deleted project"}</Link></li>
               ))}
             </ul>
           </div>

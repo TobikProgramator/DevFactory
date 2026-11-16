@@ -4,6 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -12,15 +13,65 @@ class ORM(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-# ---- auth
-class Credentials(BaseModel):
-    username: str = Field(min_length=3, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
-    password: str = Field(min_length=10, max_length=256)
+# ---- account
+class NotificationPrefs(BaseModel):
+    agent_completion: bool = True
+    failed_workflows: bool = True
+    project_activity: bool = True
+    security_alerts: bool = True
 
 
-class LoginIn(BaseModel):
-    username: str = Field(max_length=64)
-    password: str = Field(max_length=256)
+class Preferences(BaseModel):
+    """Everything a person can set for themselves. Stored per user; unknown keys are dropped."""
+    model_config = ConfigDict(extra="ignore")
+    time_zone: str = Field("auto", max_length=64)
+    date_format: Literal["short", "iso", "eu", "us"] = "short"
+    landing_page: Literal["/", "/projects", "/agents", "/orchestration", "/tasks", "/git", "/testing", "/workspace",
+                          "/environments", "/usage"] = "/"
+    theme: Literal["dark", "light", "system"] = "dark"
+    accent: Literal["violet", "coral", "cyan", "mint"] = "violet"
+    density: Literal["comfortable", "compact"] = "comfortable"
+    reduced_motion: Literal["system", "reduce"] = "system"
+    notifications: NotificationPrefs = Field(default_factory=NotificationPrefs)
+
+    @field_validator("time_zone")
+    @classmethod
+    def _known_zone(cls, v: str) -> str:
+        if v == "auto":
+            return v
+        try:
+            ZoneInfo(v)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError(f"unknown time zone {v!r}")
+        return v
+
+
+class PreferencesPatch(BaseModel):
+    """A partial update: only the fields sent change."""
+    model_config = ConfigDict(extra="forbid")
+    time_zone: str | None = None
+    date_format: str | None = None
+    landing_page: str | None = None
+    theme: str | None = None
+    accent: str | None = None
+    density: str | None = None
+    reduced_motion: str | None = None
+    notifications: dict[str, bool] | None = None
+
+
+class ProfilePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: str = Field(min_length=1, max_length=80)
+
+    @field_validator("display_name")
+    @classmethod
+    def _clean(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if not v:
+            raise ValueError("display name cannot be blank")
+        if any(ord(c) < 32 or ord(c) == 127 for c in v):
+            raise ValueError("display name contains control characters")
+        return v
 
 
 # ---- projects

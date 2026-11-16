@@ -52,7 +52,7 @@ export function GitPanel({ projectId, projectName }: { projectId: string; projec
               <li key={c.sha}>
                 <button onClick={() => setSha(c.sha)}
                   className={cn("relative flex w-full items-start gap-2 border-b border-line/60 px-3 py-2 text-left transition-colors hover:bg-raised/70", sha === c.sha && "bg-raised")}>
-                  {sha === c.sha && <span className="absolute inset-y-1.5 left-0 w-0.5 rounded-r-full bg-violet" aria-hidden />}
+                  {sha === c.sha && <span className="absolute inset-y-1.5 left-0 w-0.5 rounded-r-full bg-accent" aria-hidden />}
                   {c.is_merge ? <GitMerge className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet" aria-label="Merge" />
                     : <GitCommitHorizontal className="mt-0.5 h-3.5 w-3.5 shrink-0 text-faint" aria-hidden />}
                   <span className="min-w-0 flex-1">

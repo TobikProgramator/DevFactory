@@ -13,6 +13,7 @@ from .deps import SESSION_COOKIE, lookup_session
 
 router = APIRouter()
 log = get_logger("ws")
+SESSION_RECHECK_SECONDS = 30
 
 
 @router.websocket("/ws")
@@ -43,7 +44,19 @@ async def events_socket(ws: WebSocket) -> None:
                     continue
             await ws.send_text(msg["data"])
 
+    token = ws.cookies.get(SESSION_COOKIE)
+
+    async def watch_session() -> None:
+        """Sign-out, revocation and expiry end the stream too, not only new connections."""
+        while True:
+            await asyncio.sleep(SESSION_RECHECK_SECONDS)
+            async with session_scope() as db:
+                if await lookup_session(db, token) is None:
+                    await ws.close(code=4401)
+                    return
+
     sender = asyncio.create_task(pump())
+    watcher = asyncio.create_task(watch_session())
     try:
         while True:
             await ws.receive_text()  # client pings; also detects disconnects
@@ -53,6 +66,7 @@ async def events_socket(ws: WebSocket) -> None:
         log.info("ws_closed", error=repr(exc))
     finally:
         sender.cancel()
+        watcher.cancel()
         try:
             await pubsub.unsubscribe(CHANNEL)
             await pubsub.aclose()

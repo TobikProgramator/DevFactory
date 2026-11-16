@@ -24,8 +24,29 @@
   --orange: 222 152 96;  /* #DE9860 */
   --pink: 214 140 192;   /* #D68CC0 */
   --indigo: 134 142 226; /* #868EE2 */
+  --accent: var(--violet); /* the user's accent: primary buttons, focus, selection, active markers */
   color-scheme: dark;
 }
+
+/* Light theme: the same structure on a cool off-white ground. Accents are deepened to keep 4.5:1 text contrast. */
+html[data-theme="light"] {
+  --base: 245 246 250;   /* #F5F6FA */
+  --surface: 255 255 255;
+  --raised: 239 240 245; /* #EFF0F5 */
+  --line: 223 225 233;   /* #DFE1E9 */
+  --strong: 196 200 214; /* #C4C8D6 */
+  --ink: 24 26 36;       /* #181A24 */
+  --muted: 84 89 110;    /* #54596E */
+  --faint: 104 109 130;  /* #686D82, 4.9:1 on white */
+  --violet: 104 82 212;  --coral: 190 82 58;   --cyan: 8 122 148;   --mint: 18 128 90;
+  --amber: 150 104 8;    --rose: 192 44 76;    --blue: 48 92 196;   --orange: 180 92 24;
+  --pink: 172 62 132;    --indigo: 76 84 196;
+  color-scheme: light;
+}
+
+html[data-accent="coral"] { --accent: var(--coral); }
+html[data-accent="cyan"] { --accent: var(--cyan); }
+html[data-accent="mint"] { --accent: var(--mint); }
 
 html, body { height: 100%; }
 body {
@@ -35,11 +56,11 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
-::selection { background: rgb(var(--violet) / 0.32); color: rgb(var(--ink)); }
-:focus-visible { outline: 2px solid rgb(var(--violet) / 0.85); outline-offset: 2px; border-radius: 4px; }
-input, textarea { caret-color: rgb(var(--violet)); }
+::selection { background: rgb(var(--accent) / 0.32); color: rgb(var(--ink)); }
+:focus-visible { outline: 2px solid rgb(var(--accent) / 0.85); outline-offset: 2px; border-radius: 4px; }
+input, textarea { caret-color: rgb(var(--accent)); }
 * { scrollbar-width: thin; scrollbar-color: rgb(var(--strong)) transparent; }
-input[type="checkbox"], input[type="radio"] { accent-color: rgb(var(--violet)); }
+input[type="checkbox"], input[type="radio"] { accent-color: rgb(var(--accent)); }
 a { text-underline-offset: 3px; }
 
 @layer components {
@@ -49,7 +70,7 @@ a { text-underline-offset: 3px; }
   .td { @apply px-3 py-2 align-top text-sm; }
   .field { @apply w-full rounded-md border border-line bg-canvas px-2.5 py-1.5 text-sm text-ink transition-colors duration-150
            placeholder:text-faint hover:border-strong
-           focus:border-violet/70 focus:outline-none focus-visible:outline-none focus:ring-2 focus:ring-violet/25; }
+           focus:border-accent/70 focus:outline-none focus-visible:outline-none focus:ring-2 focus:ring-accent/25; }
   select.field {
     @apply appearance-none bg-no-repeat pr-7;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23969AAE' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -122,6 +143,22 @@ a { text-underline-offset: 3px; }
   .react-flow__edge.animated path { animation: none !important; }
   *, *::before, *::after { transition-duration: 0.01ms !important; }
 }
+/* The same, when the user turns motion off in Settings → Appearance regardless of the OS setting. */
+html[data-motion="reduce"] :is(.lamp-live, .ring-live, .page-enter, .seg-live, .spectrum-sweep, .bar-grow, .animate-spin,
+  .dialog-content[data-state="open"], .dialog-overlay[data-state="open"], .dialog-content-pop, .react-flow__edge.animated path) {
+  animation: none !important;
+}
+html[data-motion="reduce"] *, html[data-motion="reduce"] *::before, html[data-motion="reduce"] *::after {
+  transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+}
+
+/* Compact density: tighter tables, fields, navigation and page padding. */
+html[data-density="compact"] .td { padding-top: 0.25rem; padding-bottom: 0.25rem; }
+html[data-density="compact"] .th { padding-top: 0.375rem; padding-bottom: 0.375rem; }
+html[data-density="compact"] .field { padding-top: 0.25rem; padding-bottom: 0.25rem; }
+html[data-density="compact"] .nav-link { height: 1.75rem; }
+html[data-density="compact"] .app-main { padding-top: 0.875rem; padding-bottom: 0.875rem; }
+html[data-density="compact"] .density-rows > * { padding-top: 0.5rem; padding-bottom: 0.5rem; }
 
 /* ---------- React Flow ---------- */
 .react-flow__attribution { display: none; }

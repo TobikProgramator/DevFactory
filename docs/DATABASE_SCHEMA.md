@@ -8,7 +8,8 @@ PostgreSQL 16, managed by Alembic (`backend/alembic/versions/`). This file is ge
 
 | Table | Purpose |
 |---|---|
-| `users` | Local accounts. Passwords are Argon2id hashes. |
+| `users` | People who can sign in. No passwords; see `user_identities`. |
+| `user_identities` | External sign-in accounts (Google) linked to a user, unique by provider and subject. |
 | `user_sessions` | Server-side sessions. Only the SHA-256 of the cookie token is stored; holds the CSRF token. |
 | `audit_events` | Who did what: logins, config changes, deletions, rollbacks, terminal commands. Secrets redacted. |
 | `provider_configs` | Model providers. `api_key_encrypted` is Fernet ciphertext; the key is never returned by the API. |
@@ -411,9 +412,23 @@ unique(project_id, key)
 | Column | Type | Null | Notes |
 |---|---|---|---|
 | `username` | VARCHAR(64) | no | unique |
-| `password_hash` | VARCHAR(255) | no |  |
+| `email` | VARCHAR(320) | yes | unique |
+| `display_name` | VARCHAR(200) | yes |  |
+| `avatar_url` | TEXT | yes |  |
 | `is_active` | BOOLEAN | no |  |
 | `is_admin` | BOOLEAN | no |  |
+| `id` | UUID | no | PK |
+| `created_at` | DATETIME | no | indexed |
+
+### `user_identities`
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `user_id` | UUID | no | FK users.id, indexed |
+| `provider` | VARCHAR(32) | no | unique with subject |
+| `subject` | VARCHAR(255) | no | the provider's stable account id |
+| `email` | VARCHAR(320) | yes |  |
+| `last_login_at` | DATETIME | yes |  |
 | `id` | UUID | no | PK |
 | `created_at` | DATETIME | no | indexed |
 

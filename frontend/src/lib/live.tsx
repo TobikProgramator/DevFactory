@@ -58,9 +58,15 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
           revalidate();
         } catch { /* ignore malformed frames */ }
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (ping) clearInterval(ping);
         setState((s) => ({ ...s, connected: false }));
+        // 4401: the session ended (signed out here or elsewhere, revoked, expired). Stop and hand over to sign-in.
+        if (ev.code === 4401) {
+          closed = true;
+          window.dispatchEvent(new Event("devfactory:unauthenticated"));
+          return;
+        }
         if (!closed) retry = setTimeout(connect, Math.min(15_000, 1000 * 2 ** attempt++));
       };
       ws.onerror = () => ws?.close();

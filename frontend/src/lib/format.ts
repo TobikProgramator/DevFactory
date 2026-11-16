@@ -1,3 +1,5 @@
+import { type DateFormat, formatPrefs } from "./prefs";
+
 export function timeAgo(iso?: string | null): string {
   if (!iso) return "–";
   const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
@@ -8,14 +10,55 @@ export function timeAgo(iso?: string | null): string {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
-export function clock(iso?: string | null): string {
-  if (!iso) return "";
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+function parts(d: Date, opts: Intl.DateTimeFormatOptions, locale: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const p of new Intl.DateTimeFormat(locale, { timeZone: formatPrefs().timeZone, ...opts }).formatToParts(d)) out[p.type] = p.value;
+  return out;
 }
 
+/** Time of day, in the user's time zone; 12-hour only for the US date format. */
+export function clock(iso?: string | null): string {
+  if (!iso) return "";
+  const { timeZone, dateFormat } = formatPrefs();
+  return new Date(iso).toLocaleTimeString(dateFormat === "us" ? "en-US" : "en-GB",
+    { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: dateFormat === "us", timeZone });
+}
+
+/** Date and time in the user's chosen format and time zone. */
 export function dateTime(iso?: string | null): string {
+  return formatDateTime(iso, formatPrefs());
+}
+
+/** Date and time in an explicit format and zone (Settings previews a format before it is saved). */
+export function formatDateTime(iso: string | null | undefined, opts: { dateFormat: DateFormat; timeZone?: string }): string {
   if (!iso) return "–";
-  return new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  const d = new Date(iso);
+  const { timeZone, dateFormat } = opts;
+  const hm = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" } as const;
+  if (dateFormat === "iso") {
+    const p = parts(d, { year: "numeric", month: "2-digit", day: "2-digit", ...hm, timeZone }, "en-GB");
+    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+  }
+  if (dateFormat === "eu") {
+    const p = parts(d, { year: "numeric", month: "2-digit", day: "2-digit", ...hm, timeZone }, "en-GB");
+    return `${p.day}.${p.month}.${p.year} ${p.hour}:${p.minute}`;
+  }
+  if (dateFormat === "us") {
+    return d.toLocaleString("en-US", { month: "numeric", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true, timeZone });
+  }
+  return d.toLocaleString("en-GB", { month: "short", day: "numeric", ...hm, timeZone });
+}
+
+/** A calendar date only, in the user's chosen format. */
+export function dateOnly(iso?: string | null): string {
+  if (!iso) return "–";
+  const d = new Date(iso);
+  const { timeZone, dateFormat } = formatPrefs();
+  const p = parts(d, { year: "numeric", month: "2-digit", day: "2-digit" }, "en-GB");
+  if (dateFormat === "iso") return `${p.year}-${p.month}-${p.day}`;
+  if (dateFormat === "eu") return `${p.day}.${p.month}.${p.year}`;
+  if (dateFormat === "us") return d.toLocaleDateString("en-US", { timeZone });
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone });
 }
 
 export function tokens(n?: number | null): string {

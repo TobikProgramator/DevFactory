@@ -41,7 +41,20 @@ export const TONE_HEX: Record<Tone, string> = {
 };
 
 /** Neutral chart and graph colours, matching the CSS tokens. */
-export const CHART = { grid: "#20222E", axis: "#767B92", surface: "#101118", raised: "#171922", strong: "#303344", base: "#0A0B10", ink: "#E4E6EE", muted: "#969AAE" };
+/** Read a theme token as a colour string. SVG attributes (charts) cannot use CSS variables, so they read the value. */
+function token(name: string, fallback: string): string {
+  if (typeof window === "undefined") return fallback;
+  const v = getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim();
+  return v ? `rgb(${v.split(/\s+/).join(", ")})` : fallback;
+}
+
+/** Chart colours for the theme on screen (pages re-render when the theme changes). */
+export const CHART = {
+  get grid() { return token("line", "#20222E"); }, get axis() { return token("faint", "#767B92"); },
+  get surface() { return token("surface", "#101118"); }, get raised() { return token("raised", "#171922"); },
+  get strong() { return token("strong", "#303344"); }, get base() { return token("base", "#0A0B10"); },
+  get ink() { return token("ink", "#E4E6EE"); }, get muted() { return token("muted", "#969AAE"); },
+};
 
 export const LIVE = new Set(["running", "in_progress", "thinking", "executing", "reviewing", "starting", "building"]);
 

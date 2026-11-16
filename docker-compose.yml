@@ -76,6 +76,9 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       AUTO_RESUME_WORKFLOWS: ${AUTO_RESUME_WORKFLOWS:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      ALLOWED_EMAILS: ${ALLOWED_EMAILS:-}
     ports: ["127.0.0.1:8000:8000"]
     networks: [core]
     depends_on:

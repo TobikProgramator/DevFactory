@@ -11,7 +11,7 @@ from ..models import ProviderConfig, User, utcnow
 from ..providers import registry
 from ..providers.anthropic_provider import FALLBACK_MODELS
 from ..schemas import ProviderIn, ProviderPatch
-from .deps import audit, current_user
+from .deps import audit, current_user, require_admin
 
 router = APIRouter(prefix="/providers", tags=["providers"])
 
@@ -47,7 +47,7 @@ async def list_providers(db: AsyncSession = Depends(get_db), user: User = Depend
 
 @router.post("", status_code=201)
 async def create_provider(body: ProviderIn, request: Request, db: AsyncSession = Depends(get_db),
-                          user: User = Depends(current_user)) -> dict:
+                          user: User = Depends(require_admin)) -> dict:
     if (await db.execute(select(ProviderConfig).where(ProviderConfig.name == body.name))).scalar_one_or_none():
         raise HTTPException(409, "A provider with this name already exists.")
     if body.kind == "openai_compatible" and not body.base_url:
@@ -68,7 +68,7 @@ async def create_provider(body: ProviderIn, request: Request, db: AsyncSession =
 
 @router.patch("/{provider_id}")
 async def update_provider(provider_id: uuid.UUID, body: ProviderPatch, request: Request,
-                          db: AsyncSession = Depends(get_db), user: User = Depends(current_user)) -> dict:
+                          db: AsyncSession = Depends(get_db), user: User = Depends(require_admin)) -> dict:
     cfg = await db.get(ProviderConfig, provider_id)
     if cfg is None:
         raise HTTPException(404, "Provider not found")
@@ -99,7 +99,7 @@ async def update_provider(provider_id: uuid.UUID, body: ProviderPatch, request: 
 
 @router.delete("/{provider_id}")
 async def delete_provider(provider_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db),
-                          user: User = Depends(current_user)) -> dict:
+                          user: User = Depends(require_admin)) -> dict:
     cfg = await db.get(ProviderConfig, provider_id)
     if cfg is None:
         raise HTTPException(404, "Provider not found")

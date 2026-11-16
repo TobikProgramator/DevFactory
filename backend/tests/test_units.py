@@ -3,7 +3,7 @@ import pytest
 
 from app.agents import results
 from app.agents.catalog import ROLES
-from app.core.security import decrypt_secret, encrypt_secret, hash_password, redact, verify_password
+from app.core.security import decrypt_secret, encrypt_secret, redact
 from app.providers import pricing
 from app.providers.anthropic_provider import AnthropicProvider
 from app.providers.base import Usage
@@ -90,13 +90,10 @@ def test_junit_and_summary_parsing():
     assert parse_counts("no summary here")["total"] is None
 
 
-def test_secrets_are_encrypted_hashed_and_redacted():
+def test_secrets_are_encrypted_and_redacted():
     token = encrypt_secret("sk-live-abcdef")
     assert "sk-live" not in token and decrypt_secret(token) == "sk-live-abcdef"
     assert decrypt_secret("garbage") is None
-    hashed = hash_password("correct horse battery")
-    assert hashed.startswith("$argon2") and verify_password("correct horse battery", hashed)
-    assert not verify_password("wrong", hashed)
     red = redact({"api_key": "x", "nested": {"Authorization": "Bearer y", "ok": 1}, "list": [{"password": "p"}]})
     assert red == {"api_key": "[redacted]", "nested": {"Authorization": "[redacted]", "ok": 1},
                    "list": [{"password": "[redacted]"}]}

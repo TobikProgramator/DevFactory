@@ -13,10 +13,11 @@ export default {
         // accents (also the ten role hues)
         violet: v("violet"), coral: v("coral"), cyan: v("cyan"), mint: v("mint"), amber: v("amber"),
         rose: v("rose"), blue: v("blue"), orange: v("orange"), pink: v("pink"), indigo: v("indigo"),
+        accent: v("accent"),
       },
       fontFamily: {
         sans: ["var(--font-sans)", "system-ui", "sans-serif"],
-        display: ["var(--font-sans)", "system-ui", "sans-serif"],
+        display: ["var(--font-display)", "var(--font-sans)", "system-ui", "sans-serif"],
         mono: ["var(--font-mono)", "ui-monospace", "monospace"],
       },
       fontSize: {

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import * as React from "react";
 
 import { cn } from "@/lib/cn";
@@ -39,6 +40,6 @@ export function MenuItem({ children, onClick, href, className }: {
   children: React.ReactNode; onClick?: () => void; href?: string; className?: string;
 }) {
   const cls = cn("flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-ink/90 transition-colors hover:bg-raised hover:text-ink", className);
-  if (href) return <a href={href} onClick={onClick} className={cls}>{children}</a>;
+  if (href) return <Link href={href} onClick={onClick} className={cls}>{children}</Link>;
   return <button type="button" onClick={onClick} className={cls}>{children}</button>;
 }

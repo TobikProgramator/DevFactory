@@ -73,7 +73,7 @@ export default function ProjectPage() {
                 <Icon className={cn("h-4 w-4", on ? "text-ink" : "text-faint")} aria-hidden />
                 {t.label}
                 {n != null && <span className="rounded-full bg-raised px-1.5 font-mono text-2xs leading-4 text-muted">{n}</span>}
-                <span aria-hidden className={cn("absolute inset-x-1 -bottom-px h-0.5 rounded-full", on ? "bg-violet" : "bg-transparent")} />
+                <span aria-hidden className={cn("absolute inset-x-1 -bottom-px h-0.5 rounded-full", on ? "bg-accent" : "bg-transparent")} />
               </button>
             );
           })}

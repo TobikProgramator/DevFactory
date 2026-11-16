@@ -69,12 +69,15 @@ Use policy `off` after dependencies are installed if that matters for a project.
 
 ## Authentication and sessions
 
-- Local accounts; the first account is created through a one-time setup endpoint that is disabled once any
-  account exists. Passwords are hashed with Argon2id.
+- No passwords. Sign-in is Google OpenID Connect (authorization code flow with PKCE, `state` and `nonce`
+  carried in a 10-minute HttpOnly cookie scoped to the callback path). The ID token comes straight from
+  Google's token endpoint over TLS; its issuer, audience, expiry, nonce and `email_verified` are checked.
+- Only addresses in `ALLOWED_EMAILS` may sign in; everyone else is rejected and the attempt is audited.
+  Accounts are linked by Google's stable subject id (`user_identities`), not by email.
 - Sessions are server-side rows; the cookie is HttpOnly and SameSite=Lax, and only its SHA-256 is stored.
 - CSRF: every non-GET request must carry the session's CSRF token in a header.
 - WebSocket connections require the session cookie and an allowed `Origin`.
-- Rate limiting in Redis: 600 requests per minute per client, 10 per minute for login and setup.
+- Rate limiting in Redis: 600 requests per minute per client, 10 per minute for sign-in.
 - All services bind to `127.0.0.1` only.
 
 ## Secrets

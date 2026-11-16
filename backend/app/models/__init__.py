@@ -1,5 +1,5 @@
 from .base import Base, utcnow
-from .identity import AuditEvent, ProviderConfig, SystemSetting, User, UserSession
+from .identity import AuditEvent, ProviderConfig, SystemSetting, User, UserIdentity, UserSession
 from .ops import DockerEnvironment, GitCommit, MergeReview, TestExecution, TestResult
 from .project import Artifact, Event, Project, ProjectConfig, ProjectRequirement
 from .work import (Agent, AgentConfig, AgentMessage, AgentRun, ApiUsage, Task, TaskDependency, ToolExecution,

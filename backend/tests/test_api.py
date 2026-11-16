@@ -1,42 +1,150 @@
 """API and service tests against the real database: auth, CSRF, secrets handling, budgets, permissions."""
+import base64
+import json
+import time
 import uuid
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
 
+from app.api import auth as auth_api
 from app.core.db import session_scope
 from app.main import app
-from app.models import ApiUsage, AuditEvent, Project, ProjectConfig, ProviderConfig, ToolExecution
+from app.models import (ApiUsage, AuditEvent, Project, ProjectConfig, ProviderConfig, ToolExecution, User,
+                        UserIdentity)
 from app.services.budget import BudgetExceeded, check_budgets, effective_agent_config
 from app.tools.base import ToolContext, execute_tool
 
-PASSWORD = "a-long-test-password"
+def _id_token(claims: dict) -> str:
+    """An unsigned JWT; the server relies on TLS to Google's token endpoint, not the signature."""
+    enc = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()  # noqa: E731
+    return f"{enc({'alg': 'RS256'})}.{enc(claims)}.sig"
+
+
+async def google_sign_in(c: httpx.AsyncClient, email: str = "tester@example.com", sub: str = "google-sub-1",
+                         **overrides) -> httpx.Response:
+    """Run the real start → callback flow; only the call to Google's token endpoint is replaced."""
+    start = await c.get("/api/auth/google/start")
+    assert start.status_code == 302, start.text
+    q = parse_qs(urlparse(start.headers["location"]).query)
+    claims = {"iss": "https://accounts.google.com", "aud": "test-client.apps.googleusercontent.com",
+              "exp": time.time() + 600, "sub": sub, "email": email, "email_verified": True,
+              "nonce": q["nonce"][0], "name": "Test Person", "picture": "https://example.com/a.png"}
+    claims.update(overrides)
+
+    async def fake_exchange(code, verifier, redirect_uri):
+        # PKCE: the verifier sent to the token endpoint must hash to the challenge sent to Google.
+        assert auth_api._pkce_challenge(verifier) == q["code_challenge"][0]
+        assert redirect_uri == "http://test/api/auth/google/callback"
+        return {"id_token": _id_token(claims)}
+
+    original, auth_api.exchange_code = auth_api.exchange_code, fake_exchange
+    try:
+        return await c.get("/api/auth/google/callback", params={"code": "auth-code", "state": q["state"][0]})
+    finally:
+        auth_api.exchange_code = original
+
+
+def _anon() -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="session")
 async def client():
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+    async with _anon() as c:
+        r = await google_sign_in(c)
+        assert r.status_code == 302 and r.headers["location"] == "http://test/", r.headers.get("location")
         status = (await c.get("/api/auth/status")).json()
-        if status["setup_required"]:
-            r = await c.post("/api/auth/setup", json={"username": "tester", "password": PASSWORD})
-        else:
-            r = await c.post("/api/auth/login", json={"username": "tester", "password": PASSWORD})
-        assert r.status_code == 200, r.text
-        c.headers["x-csrf-token"] = r.json()["csrf_token"]
+        assert status["authenticated"], status
+        c.headers["x-csrf-token"] = status["csrf_token"]
         yield c
 
 
-async def test_auth_is_required_and_setup_is_one_time(client):
-    anon = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
-    assert (await anon.get("/api/projects")).status_code == 401
-    assert (await anon.post("/api/auth/setup", json={"username": "evil", "password": PASSWORD})).status_code == 409
-    assert (await anon.post("/api/auth/login", json={"username": "tester", "password": "wrong-password"})
-            ).status_code == 401
-    assert (await anon.get("/api/health")).status_code == 200
-    await anon.aclose()
+async def test_auth_is_required_and_password_sign_in_is_gone(client):
+    async with _anon() as anon:
+        assert (await anon.get("/api/projects")).status_code == 401
+        assert (await anon.post("/api/auth/setup", json={"username": "evil", "password": "x" * 12})).status_code in (404, 405)
+        assert (await anon.post("/api/auth/login", json={"username": "tester", "password": "x" * 12})).status_code in (404, 405)
+        assert (await anon.get("/api/health")).status_code == 200
+        status = (await anon.get("/api/auth/status")).json()
+        assert status["providers"]["google"]["configured"] and not status["authenticated"]
+
+
+async def test_google_start_uses_pkce_state_and_nonce():
+    async with _anon() as anon:
+        r = await anon.get("/api/auth/google/start")
+        assert r.status_code == 302 and r.headers["location"].startswith("https://accounts.google.com/")
+        q = parse_qs(urlparse(r.headers["location"]).query)
+        assert q["code_challenge_method"] == ["S256"] and q["scope"] == ["openid email profile"]
+        assert q["redirect_uri"] == ["http://test/api/auth/google/callback"]
+        cookie = r.headers["set-cookie"].lower()
+        assert "df_oauth=" in cookie and "httponly" in cookie and "path=/api/auth/google" in cookie
+        assert q["state"][0] in r.headers["set-cookie"]
+
+
+async def test_google_sign_in_rejections():
+    async def fails(code_expected: str, **kw):
+        async with _anon() as anon:
+            r = await google_sign_in(anon, **kw)
+            assert r.status_code == 302
+            assert r.headers["location"] == f"http://test/?auth_error={code_expected}", r.headers["location"]
+            assert "df_session" not in r.headers.get("set-cookie", "")
+            assert not (await anon.get("/api/auth/status")).json()["authenticated"]
+
+    await fails("not_allowed", email="intruder@example.com", sub="intruder")
+    await fails("unverified_email", email_verified=False)
+    await fails("google_failed", aud="someone-elses-client")
+    await fails("google_failed", iss="https://evil.example.com")
+    await fails("google_failed", exp=time.time() - 3600)
+    await fails("google_failed", nonce="replayed-nonce")
+
+
+async def test_google_callback_rejects_forged_state():
+    async with _anon() as anon:
+        await anon.get("/api/auth/google/start")
+        r = await anon.get("/api/auth/google/callback", params={"code": "c", "state": "attacker-state"})
+        assert r.headers["location"] == "http://test/?auth_error=state_mismatch"
+    async with _anon() as fresh:  # no state cookie at all (login CSRF)
+        r = await fresh.get("/api/auth/google/callback", params={"code": "c", "state": "s"})
+        assert r.headers["location"] == "http://test/?auth_error=state_mismatch"
+        r = await fresh.get("/api/auth/google/callback", params={"error": "access_denied"})
+        assert r.headers["location"] == "http://test/?auth_error=cancelled"
+
+
+async def test_google_identity_is_reused_and_allowlist_is_case_insensitive(client):
+    me = (await client.get("/api/auth/status")).json()["user"]
+    assert me["email"] == "tester@example.com" and me["name"]  # Google's name, or one set in Settings
+    async with _anon() as again:
+        assert (await google_sign_in(again)).headers["location"] == "http://test/"
+        assert (await again.get("/api/auth/status")).json()["user"]["id"] == me["id"]
+    async with _anon() as other:
+        assert (await google_sign_in(other, email="OTHER@example.com", sub="google-sub-2")
+                ).headers["location"] == "http://test/"
+        second = (await other.get("/api/auth/status")).json()["user"]
+        assert second["id"] != me["id"] and second["email"] == "other@example.com"
+    async with session_scope() as db:
+        users = {u.email: u for u in (await db.execute(select(User))).scalars()}
+        assert users["other@example.com"].is_admin is False
+        assert (await db.execute(select(UserIdentity).where(UserIdentity.subject == "google-sub-1"))).scalar_one()
+
+
+async def test_first_google_sign_in_claims_the_password_era_account(client):
+    """An account from before Google sign-in (no email, no identity) keeps its projects when claimed."""
+    async with session_scope() as db:
+        legacy = User(username="old-admin", is_admin=True)
+        db.add(legacy)
+        await db.flush()
+        db.add(Project(name="Legacy project", slug=f"legacy-{uuid.uuid4().hex[:6]}", description="Owned before Google sign-in.", owner_id=legacy.id))
+        legacy_id = str(legacy.id)
+    async with _anon() as c:
+        assert (await google_sign_in(c, email="legacy@example.com", sub="google-sub-legacy")
+                ).headers["location"] == "http://test/"
+        me = (await c.get("/api/auth/status")).json()["user"]
+        assert me["id"] == legacy_id and me["username"] == "old-admin" and me["email"] == "legacy@example.com"
+        assert "Legacy project" in (await c.get("/api/projects")).text
 
 
 async def test_csrf_token_is_required_for_mutations(client):
@@ -47,11 +155,10 @@ async def test_csrf_token_is_required_for_mutations(client):
 
 
 async def test_session_cookie_is_httponly(client):
-    c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
-    r = await c.post("/api/auth/login", json={"username": "tester", "password": PASSWORD})
-    cookie = r.headers["set-cookie"].lower()
-    assert "httponly" in cookie and "samesite=lax" in cookie
-    await c.aclose()
+    async with _anon() as c:
+        r = await google_sign_in(c)
+        cookie = r.headers["set-cookie"].lower()
+        assert "df_session=" in cookie and "httponly" in cookie and "samesite=lax" in cookie
 
 
 async def test_provider_keys_are_write_only_and_encrypted(client):

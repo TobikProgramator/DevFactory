@@ -24,7 +24,7 @@ export function Button({ variant = "secondary", size = "md", busy, className, ch
         "transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out active:scale-[0.97]",
         "disabled:pointer-events-none disabled:opacity-45",
         size === "sm" ? "h-7 px-2.5 text-xs" : "h-8 px-3.5 text-sm",
-        variant === "primary" && "bg-violet text-canvas hover:bg-[#AE9FF0]",
+        variant === "primary" && "bg-accent text-canvas hover:brightness-110",
         variant === "secondary" && "border border-line bg-raised text-ink hover:border-strong hover:bg-strong/50",
         variant === "ghost" && "text-muted hover:bg-raised hover:text-ink",
         variant === "danger" && "border border-rose/40 bg-rose/10 text-rose hover:border-rose/60 hover:bg-rose/20",
@@ -246,7 +246,7 @@ export function Tabs<T extends string>({ tabs, value, onChange }: {
               <span className="rounded bg-raised px-1 font-mono text-2xs text-muted">{tab.count}</span>
             )}
             <span aria-hidden className={cn("absolute inset-x-2 -bottom-px h-0.5 rounded-full transition-all duration-200 ease-out",
-              on ? "bg-violet opacity-100" : "scale-x-50 bg-strong opacity-0 group-hover:scale-x-100 group-hover:opacity-100")} />
+              on ? "bg-accent opacity-100" : "scale-x-50 bg-strong opacity-0 group-hover:scale-x-100 group-hover:opacity-100")} />
           </button>
         );
       })}

@@ -200,6 +200,10 @@ async def set_agent_config(role: str, body: AgentConfigIn, request: Request, pro
                            db: AsyncSession = Depends(get_db), user: User = Depends(current_user)) -> AgentConfig:
     if role not in ROLES:
         raise HTTPException(404, "Unknown agent role")
+    if project_id is None and not user.is_admin:
+        raise HTTPException(403, "Only an administrator can change platform-wide agent settings.")
+    if project_id is not None:
+        await get_project(project_id, db, user)  # the caller must be able to see the project
     agent = (await db.execute(select(Agent).where(Agent.role == role))).scalar_one()
     cond = AgentConfig.project_id == project_id if project_id else AgentConfig.project_id.is_(None)
     cfg = (await db.execute(select(AgentConfig).where(AgentConfig.agent_id == agent.id, cond))).scalar_one_or_none()

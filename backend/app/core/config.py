@@ -25,6 +25,29 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_base_url: str = ""
 
+    # Sign in with Google (OAuth 2.0 / OpenID Connect). The redirect URI registered with Google must be
+    # {frontend_origin}/api/auth/google/callback. Only addresses in allowed_emails may sign in.
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    allowed_emails: str = ""
+
+    # GitHub OAuth app; callback is {frontend_origin}/api/auth/github/callback.
+    github_client_id: str = ""
+    github_client_secret: str = ""
+    github_webhook_base_url: str = ""
+
+    @property
+    def google_configured(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret)
+
+    @property
+    def github_configured(self) -> bool:
+        return bool(self.github_client_id and self.github_client_secret)
+
+    @property
+    def allowed_email_set(self) -> set[str]:
+        return {e.strip().lower() for e in self.allowed_emails.replace(";", ",").split(",") if e.strip()}
+
     rate_limit_per_minute: int = 600
     login_rate_limit_per_minute: int = 10
 

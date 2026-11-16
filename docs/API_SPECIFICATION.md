@@ -4,11 +4,11 @@ REST API served by the FastAPI backend under `/api`. This file is generated from
 
 ## Conventions
 
-- **Authentication:** session cookie `df_session` (HttpOnly, SameSite=Lax) obtained from `/api/auth/setup` or `/api/auth/login`. Every endpoint except `/api/health` and `/api/auth/*` requires it.
-- **CSRF:** every non-GET request must send the `X-CSRF-Token` header with the token returned at login (also available from `GET /api/auth/status`).
+- **Authentication:** session cookie `df_session` (HttpOnly, SameSite=Lax) obtained by signing in with Google (`GET /api/auth/google/start`, which returns to `/api/auth/google/callback`). Every endpoint except `/api/health` and `/api/auth/*` requires it.
+- **CSRF:** every non-GET request must send the `X-CSRF-Token` header from `GET /api/auth/status`.
 - **Errors:** JSON `{"detail": "..."}` with a meaningful status: 400 invalid or unconfirmed request, 401 not authenticated, 403 CSRF failure or forbidden, 404 not found, 409 conflict with current state, 422 validation error (FastAPI format), 429 rate limited, 502 execution service failure.
 - **Confirmation for destructive operations:** deleting a project and rolling back `main` require the project name in `confirm`; unrestricted sandbox networking and non-default provider endpoints require an explicit confirmation flag.
-- **Rate limiting:** fixed window per client IP in Redis (600 requests/minute; 10/minute for login and setup).
+- **Rate limiting:** fixed window per client IP in Redis (600 requests/minute; 10/minute for sign-in).
 
 ## WebSocket
 
@@ -27,10 +27,10 @@ Event types include `agent_started`, `agent_completed`, `agent_failed`, `task_as
 
 | Method | Path | Description | Request body |
 |---|---|---|---|
-| POST | `/api/auth/login` | Login | `LoginIn` |
+| GET | `/api/auth/google/start` | Redirect to Google sign-in (PKCE, state, nonce). |  |
+| GET | `/api/auth/google/callback` | Google redirect target: validates, applies the allowlist, opens a session and redirects to `/` (or `/?auth_error=<code>`). |  |
 | POST | `/api/auth/logout` | Logout |  |
-| POST | `/api/auth/setup` | Create the first (admin) account. Only possible while no account exists. | `Credentials` |
-| GET | `/api/auth/status` | Status |  |
+| GET | `/api/auth/status` | Whether the caller is signed in, the user, the CSRF token, and whether Google sign-in is configured |  |
 
 ### Projects
 
@@ -129,20 +129,6 @@ Event types include `agent_started`, `agent_completed`, `agent_failed`, `task_as
 | `max_turns` | integer | no | minimum=1.0; maximum=300.0; default=60 |
 | `budget_usd` | number/null | no | minimum=0.0 |
 | `budget_tokens` | integer/null | no | minimum=0.0 |
-
-### `Credentials`
-
-| Field | Type | Required | Constraints |
-|---|---|---|---|
-| `username` | string | yes | minLength=3; maxLength=64; pattern=^[A-Za-z0-9_.-]+$ |
-| `password` | string | yes | minLength=10; maxLength=256 |
-
-### `LoginIn`
-
-| Field | Type | Required | Constraints |
-|---|---|---|---|
-| `username` | string | yes | maxLength=64 |
-| `password` | string | yes | maxLength=256 |
 
 ### `ProjectConfigIn`
 

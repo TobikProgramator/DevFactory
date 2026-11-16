@@ -44,6 +44,14 @@ async def current_user(request: Request, db: AsyncSession = Depends(get_db)) -> 
         if not hmac.compare_digest(sent, sess.csrf_token):
             raise HTTPException(403, "Missing or invalid CSRF token")
     request.state.user = user
+    request.state.session = sess
+    return user
+
+
+async def require_admin(user: User = Depends(current_user)) -> User:
+    """Platform-wide settings (providers, limits, pricing, default agent models, the audit log) are for admins."""
+    if not user.is_admin:
+        raise HTTPException(403, "Only an administrator can change platform settings.")
     return user
 
 

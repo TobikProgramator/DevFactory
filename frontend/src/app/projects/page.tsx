@@ -53,7 +53,7 @@ export default function ProjectsPage() {
                 <div className="min-w-0 flex-1 basis-[420px]">
                   <div className="flex flex-wrap items-center gap-2">
                     <FolderGit2 className="h-4 w-4 shrink-0 text-faint" aria-hidden />
-                    <Link href={`/projects/${p.id}`} className="text-base font-semibold text-violet hover:underline">{p.name}</Link>
+                    <Link href={`/projects/${p.id}`} className="text-base font-semibold text-accent hover:underline">{p.name}</Link>
                     <span className="rounded-full border border-line px-2 py-px text-xs"><Status status={p.is_running ? "running" : p.status} /></span>
                   </div>
                   {p.description && <p className="mt-1 line-clamp-2 max-w-[80ch] text-sm text-muted">{p.description}</p>}

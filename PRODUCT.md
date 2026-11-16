@@ -23,7 +23,7 @@ Everything the interface shows comes from recorded activity: real model calls, r
 - Self-hosted via Docker Compose; frontend at localhost:3000 (Next.js 15, Tailwind, SWR, React Flow, Monaco, Recharts), backend FastAPI at :8000 with a WebSocket event stream.
 - Long-running sessions; live updates over WebSocket and SWR polling.
 - Pipeline phases: Requirements → Architecture & design → Plan review → Implementation → QA & repair → Delivery.
-- Routes: Overview, Projects (list, new, detail with 11 tabs), Agent workforce (+ per-agent), Task board, Orchestration graph, Development workspace (files, terminal), Testing & QA, Git & changes, Execution environments, Usage & costs, Settings, Run detail, Login/setup.
+- Routes: Overview, Projects (list, new, detail with 11 tabs), Agent workforce (+ per-agent), Task board, Orchestration graph, Development workspace (files, terminal), Testing & QA, Git & changes, Execution environments, Usage & costs, Settings, Run detail, Sign in (Google).
 
 ## Capabilities and Constraints
 

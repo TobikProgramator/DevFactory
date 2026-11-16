@@ -3,6 +3,8 @@
 import type { Monaco } from "@monaco-editor/react";
 import dynamic from "next/dynamic";
 
+import { useResolvedTheme } from "@/lib/prefs";
+
 import { Loading } from "./ui/primitives";
 
 const Editor = dynamic(() => import("@monaco-editor/react").then((m) => m.default), {
@@ -52,13 +54,29 @@ function defineTheme(monaco: Monaco) {
       "editorWidget.background": "#101118", "editorWidget.border": "#303344",
     },
   });
+  monaco.editor.defineTheme("daylight", {
+    base: "vs", inherit: true,
+    rules: [
+      { token: "", foreground: "181A24" }, { token: "comment", foreground: "6E7388", fontStyle: "italic" },
+      { token: "keyword", foreground: "5A44C4" }, { token: "string", foreground: "1A7A56" }, { token: "number", foreground: "8A5E00" },
+      { token: "type", foreground: "06728A" }, { token: "function", foreground: "2F5BC0" }, { token: "tag", foreground: "B04A30" },
+      { token: "attribute.name", foreground: "9C3A7C" }, { token: "delimiter", foreground: "54596E" },
+    ],
+    colors: {
+      "editor.background": "#FFFFFF", "editor.foreground": "#181A24", "editorLineNumber.foreground": "#A4A8B8",
+      "editorLineNumber.activeForeground": "#54596E", "editor.lineHighlightBackground": "#F5F6FA",
+      "editor.lineHighlightBorder": "#00000000", "editor.selectionBackground": "#6852D433", "editorGutter.background": "#FFFFFF",
+      "editorIndentGuide.background1": "#E6E8EF", "editorCursor.foreground": "#6852D4",
+    },
+  });
 }
 
 /** Read-only code viewer (Monaco). Agents write the code; this is for inspection. */
 export function CodeViewer({ path, content }: { path: string; content: string }) {
+  const theme = useResolvedTheme();
   return (
     <Editor
-      height="100%" path={path} language={languageFor(path)} value={content} theme="midnight" beforeMount={defineTheme}
+      height="100%" path={path} language={languageFor(path)} value={content} theme={theme === "light" ? "daylight" : "midnight"} beforeMount={defineTheme}
       options={{ readOnly: true, domReadOnly: true, minimap: { enabled: false }, fontSize: 12.5, lineHeight: 20, fontLigatures: true,
         fontFamily: "var(--font-mono), ui-monospace, monospace", scrollBeyondLastLine: false, renderLineHighlight: "line",
         wordWrap: "off", padding: { top: 8 }, automaticLayout: true, contextmenu: false, stickyScroll: { enabled: false } }}
