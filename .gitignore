@@ -11,3 +11,7 @@ node_modules/
 # Local design-review captures and browser-automation output
 .playwright-mcp/
 .impeccable/review/
+
+# Generated / IDE files
+frontend/next-env.d.ts
+.idea/
