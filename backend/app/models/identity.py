@@ -32,22 +32,6 @@ class UserIdentity(Base, UUIDMixin, TimestampMixin):
     subject: Mapped[str] = mapped_column(String(255))
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # GitHub OAuth access tokens are encrypted with DEVFACTORY_SECRET_KEY. They are never returned by APIs.
-    access_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
-    scopes: Mapped[str | None] = mapped_column(Text, nullable=True)
-
-
-class GitHubWebhook(Base, UUIDMixin, TimestampMixin):
-    """A webhook endpoint registered by DevFactory. Secrets are encrypted at rest."""
-    __tablename__ = "github_webhooks"
-    __table_args__ = (UniqueConstraint("repo_full_name", "github_hook_id"),)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    repo_full_name: Mapped[str] = mapped_column(String(255), index=True)
-    github_hook_id: Mapped[str] = mapped_column(String(40))
-    secret_encrypted: Mapped[str] = mapped_column(Text)
-    active: Mapped[bool] = mapped_column(Boolean, default=True)
-    last_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_event: Mapped[str | None] = mapped_column(String(80), nullable=True)
 
 
 class UserSession(Base, UUIDMixin, TimestampMixin):

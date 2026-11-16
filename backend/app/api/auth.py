@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.config import get_settings
 from ..core.db import get_db
-from ..core.security import encrypt_secret, new_token, token_hash
+from ..core.security import new_token, token_hash
 from ..models import User, UserIdentity, UserSession
 from .deps import SESSION_COOKIE, audit, current_user, lookup_session, rate_limit
 
@@ -34,9 +34,6 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 GOOGLE_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_ISSUERS = {"https://accounts.google.com", "accounts.google.com"}
-GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
-GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
-GITHUB_API = "https://api.github.com"
 OAUTH_COOKIE = "df_oauth"
 OAUTH_COOKIE_PATH = "/api/auth/google"
 OAUTH_TTL_SECONDS = 600
@@ -60,10 +57,6 @@ def _redirect_uri() -> str:
     return get_settings().frontend_origin.rstrip("/") + "/api/auth/google/callback"
 
 
-def _github_redirect_uri() -> str:
-    return get_settings().frontend_origin.rstrip("/") + "/api/auth/github/callback"
-
-
 async def _open_session(db: AsyncSession, request: Request, response: Response, user: User) -> UserSession:
     s = get_settings()
     token, csrf = new_token(), new_token()
@@ -84,10 +77,7 @@ async def status(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
     return {"authenticated": found is not None,
             "providers": {"google": {"configured": s.google_configured,
                                      "allowlist_configured": bool(s.allowed_email_set),
-                                     "redirect_uri": _redirect_uri()},
-                          "github": {"configured": s.github_configured,
-                                     "allowlist_configured": bool(s.allowed_email_set),
-                                     "redirect_uri": _github_redirect_uri()}},
+                                     "redirect_uri": _redirect_uri()}},
             "user": _user_json(found[0]) if found else None,
             "csrf_token": found[1].csrf_token if found else None}
 
@@ -115,140 +105,6 @@ async def google_start(request: Request) -> RedirectResponse:
     resp.set_cookie(OAUTH_COOKIE, f"{state}.{nonce}.{verifier}", httponly=True, samesite="lax",
                     secure=s.cookie_secure, max_age=OAUTH_TTL_SECONDS, path=OAUTH_COOKIE_PATH)
     return resp
-
-
-def _pkce_challenge(verifier: str) -> str:
-    return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-
-
-@router.get("/github/start")
-async def github_start(request: Request) -> RedirectResponse:
-    """Start GitHub sign-in. Linking is a separate authenticated route to prevent email based account takeover."""
-    await rate_limit(request, "login", get_settings().login_rate_limit_per_minute)
-    return _github_authorize(request, "login")
-
-
-@router.get("/github/link/start")
-async def github_link_start(request: Request, user: User = Depends(current_user)) -> RedirectResponse:
-    await rate_limit(request, "login", get_settings().login_rate_limit_per_minute)
-    return _github_authorize(request, "link")
-
-
-def _github_authorize(request: Request, purpose: str) -> RedirectResponse:
-    s = get_settings()
-    if not s.github_configured or (purpose == "login" and not s.allowed_email_set):
-        return _fail_redirect("github_not_configured")
-    state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(48)
-    params = {"client_id": s.github_client_id, "redirect_uri": _github_redirect_uri(), "state": state,
-              "scope": "repo workflow project read:user user:email", "code_challenge": _pkce_challenge(verifier),
-              "code_challenge_method": "S256"}
-    resp = RedirectResponse(f"{GITHUB_AUTHORIZE_URL}?{urlencode(params)}", status_code=302)
-    resp.set_cookie("df_github_oauth", f"{purpose}.{state}.{verifier}", httponly=True, samesite="lax",
-                    secure=s.cookie_secure, max_age=OAUTH_TTL_SECONDS, path="/api/auth/github")
-    return resp
-
-
-async def _github_request(method: str, path: str, token: str, **kwargs) -> httpx.Response:
-    async with httpx.AsyncClient(timeout=20, headers={"Authorization": f"Bearer {token}",
-              "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}) as client:
-        return await client.request(method, f"{GITHUB_API}{path}", **kwargs)
-
-
-@router.get("/github/callback")
-async def github_callback(request: Request, db: AsyncSession = Depends(get_db), code: str | None = None,
-                          state: str | None = None, error: str | None = None) -> RedirectResponse:
-    await rate_limit(request, "login", get_settings().login_rate_limit_per_minute)
-    cookie = (request.cookies.get("df_github_oauth") or "").split(".")
-    try:
-        if error:
-            raise SignInError("cancelled" if error == "access_denied" else "github_failed")
-        if len(cookie) != 3 or not state or not secrets.compare_digest(cookie[1], state) or not code:
-            raise SignInError("state_mismatch")
-        purpose, _, verifier = cookie
-        if purpose not in {"login", "link"}:
-            raise SignInError("state_mismatch")
-        s = get_settings()
-        async with httpx.AsyncClient(timeout=20, headers={"Accept": "application/json"}) as client:
-            token_response = await client.post(GITHUB_TOKEN_URL, data={"client_id": s.github_client_id,
-                "client_secret": s.github_client_secret, "code": code, "redirect_uri": _github_redirect_uri(),
-                "code_verifier": verifier})
-        tokens = token_response.json()
-        access_token = str(tokens.get("access_token", "")) if token_response.status_code == 200 else ""
-        if not access_token:
-            raise SignInError("github_failed", "token exchange failed")
-        profile = await _github_request("GET", "/user", access_token)
-        emails = await _github_request("GET", "/user/emails", access_token)
-        if profile.status_code != 200 or emails.status_code != 200:
-            raise SignInError("github_failed", "profile request failed")
-        gh_user = profile.json()
-        verified = next((x for x in emails.json() if x.get("primary") and x.get("verified")), None)
-        email = (verified or {}).get("email")
-        subject = str(gh_user.get("id", ""))
-        if not subject:
-            raise SignInError("github_failed", "missing account id")
-
-        if purpose == "link":
-            found = await lookup_session(db, request.cookies.get(SESSION_COOKIE))
-            if not found:
-                raise SignInError("link_session_expired")
-            user = found[0]
-            existing = (await db.execute(select(UserIdentity).where(UserIdentity.provider == "github",
-                UserIdentity.subject == subject))).scalar_one_or_none()
-            if existing and existing.user_id != user.id:
-                raise SignInError("github_already_linked")
-            identity = existing or UserIdentity(user_id=user.id, provider="github", subject=subject)
-            identity.email = email
-            identity.access_token_encrypted = encrypt_secret(access_token)
-            identity.scopes = tokens.get("scope", "")
-            identity.last_login_at = datetime.now(timezone.utc)
-            db.add(identity)
-            await audit(db, request, "auth.identity_linked", "user", str(user.id), {"provider": "github", "login": gh_user.get("login")})
-            await db.commit()
-            resp = RedirectResponse(s.frontend_origin.rstrip("/") + "/settings?section=integrations&github=linked", status_code=302)
-            resp.delete_cookie("df_github_oauth", path="/api/auth/github")
-            return resp
-
-        email = str(email or "").strip().lower()
-        if not email or email not in s.allowed_email_set:
-            raise SignInError("not_allowed")
-        identity = (await db.execute(select(UserIdentity).where(UserIdentity.provider == "github",
-            UserIdentity.subject == subject))).scalar_one_or_none()
-        user = await db.get(User, identity.user_id) if identity else None
-        if user is None:
-            collision = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
-            if collision:
-                raise SignInError("account_link_required")
-            any_user = (await db.execute(select(User.id).limit(1))).first()
-            user = User(username=await _free_username(db, email), email=email,
-                        display_name=gh_user.get("name") or gh_user.get("login"),
-                        avatar_url=gh_user.get("avatar_url"), is_admin=any_user is None)
-            db.add(user)
-            await db.flush()
-            identity = UserIdentity(user_id=user.id, provider="github", subject=subject)
-            db.add(identity)
-        identity.email = email
-        identity.access_token_encrypted = encrypt_secret(access_token)
-        identity.scopes = tokens.get("scope", "")
-        identity.last_login_at = datetime.now(timezone.utc)
-        if not user.is_active:
-            raise SignInError("disabled")
-        resp = RedirectResponse(s.frontend_origin.rstrip("/") + "/", status_code=302)
-        resp.delete_cookie("df_github_oauth", path="/api/auth/github")
-        sess = await _open_session(db, request, resp, user)
-        request.state.user = user
-        await audit(db, request, "auth.login", "user", str(user.id), {"provider": "github", "session": str(sess.id)})
-        return resp
-    except SignInError as exc:
-        await audit(db, request, "auth.login_failed", "user", None, {"provider": "github", "reason": exc.code})
-        await db.commit()
-        resp = _fail_redirect(exc.code)
-        resp.delete_cookie("df_github_oauth", path="/api/auth/github")
-        return resp
-    except (httpx.HTTPError, ValueError, KeyError):
-        await db.rollback()
-        resp = _fail_redirect("github_failed")
-        resp.delete_cookie("df_github_oauth", path="/api/auth/github")
-        return resp
 
 
 async def exchange_code(code: str, verifier: str, redirect_uri: str) -> dict:

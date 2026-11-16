@@ -31,18 +31,9 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     allowed_emails: str = ""
 
-    # GitHub OAuth app; callback is {frontend_origin}/api/auth/github/callback.
-    github_client_id: str = ""
-    github_client_secret: str = ""
-    github_webhook_base_url: str = ""
-
     @property
     def google_configured(self) -> bool:
         return bool(self.google_client_id and self.google_client_secret)
-
-    @property
-    def github_configured(self) -> bool:
-        return bool(self.github_client_id and self.github_client_secret)
 
     @property
     def allowed_email_set(self) -> set[str]:
