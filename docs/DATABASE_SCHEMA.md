@@ -9,7 +9,10 @@ PostgreSQL 16, managed by Alembic (`backend/alembic/versions/`). This file is ge
 | Table | Purpose |
 |---|---|
 | `users` | People who can sign in. No passwords; see `user_identities`. |
-| `user_identities` | External sign-in accounts (Google) linked to a user, unique by provider and subject. |
+| `user_identities` | External sign-in accounts (Google, GitHub) linked to a user, unique by provider and subject. Holds the encrypted GitHub token when repository access was granted. |
+| `github_repo_connections` | The GitHub repository a project is connected to (one per project). A link only: no code is copied. |
+| `github_webhooks` | The webhook DevFactory registered on a connected repository, with its encrypted secret and delivery status. |
+| `github_deliveries` | Accepted webhook delivery ids, kept to ignore redeliveries. Payloads are not stored. |
 | `user_sessions` | Server-side sessions. Only the SHA-256 of the cookie token is stored; holds the CSRF token. |
 | `audit_events` | Who did what: logins, config changes, deletions, rollbacks, terminal commands. Secrets redacted. |
 | `provider_configs` | Model providers. `api_key_encrypted` is Fernet ciphertext; the key is never returned by the API. |
@@ -429,6 +432,57 @@ unique(project_id, key)
 | `subject` | VARCHAR(255) | no | the provider's stable account id |
 | `email` | VARCHAR(320) | yes |  |
 | `last_login_at` | DATETIME | yes |  |
+| `login` | VARCHAR(100) | yes | display handle (GitHub login); never the key |
+| `access_token_encrypted` | TEXT | yes | GitHub token, Fernet-encrypted; never returned by an API |
+| `scopes` | VARCHAR(400) | yes | scopes GitHub granted, space-separated |
+| `token_updated_at` | DATETIME | yes | when access was granted |
+| `token_checked_at` | DATETIME | yes | when GitHub last accepted or rejected the token |
+| `token_error` | VARCHAR(200) | yes | set when GitHub rejected the token |
+| `id` | UUID | no | PK |
+| `created_at` | DATETIME | no | indexed |
+
+### `github_repo_connections`
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `project_id` | UUID | no | FK projects.id, unique |
+| `connected_by` | UUID | yes | FK users.id |
+| `repo_id` | BIGINT | no | GitHub's numeric repository id, indexed; survives renames |
+| `owner`, `name` | VARCHAR(100) | no |  |
+| `private` | BOOLEAN | no |  |
+| `default_branch` | VARCHAR(255) | yes | null for an empty repository |
+| `html_url` | VARCHAR(400) | no |  |
+| `description` | TEXT | yes |  |
+| `permissions` | JSONB | no | as seen by whoever last synced |
+| `synced_at` | DATETIME | yes |  |
+| `id` | UUID | no | PK |
+| `created_at` | DATETIME | no | indexed |
+
+### `github_webhooks`
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `connection_id` | UUID | no | FK github_repo_connections.id, unique |
+| `created_by` | UUID | yes | FK users.id |
+| `hook_id` | BIGINT | no | GitHub's id for the hook |
+| `secret_encrypted` | TEXT | no | Fernet-encrypted signing secret |
+| `events` | JSONB | no | subscribed event names |
+| `callback_url` | VARCHAR(500) | no |  |
+| `last_delivery_at` | DATETIME | yes |  |
+| `last_event` | VARCHAR(80) | yes | e.g. `pull_request.opened` |
+| `last_error` | VARCHAR(200) | yes | e.g. an invalid signature was rejected |
+| `deliveries` | BIGINT | no | accepted deliveries |
+| `id` | UUID | no | PK; also the id in the callback URL |
+| `created_at` | DATETIME | no | indexed |
+
+### `github_deliveries`
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `webhook_id` | UUID | no | FK github_webhooks.id, indexed |
+| `delivery_id` | VARCHAR(80) | no | unique; GitHub's `X-GitHub-Delivery` |
+| `event` | VARCHAR(60) | no |  |
+| `action` | VARCHAR(60) | yes |  |
 | `id` | UUID | no | PK |
 | `created_at` | DATETIME | no | indexed |
 

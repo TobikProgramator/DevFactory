@@ -31,6 +31,17 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     allowed_emails: str = ""
 
+    # GitHub OAuth app (sign-in, account linking, repository features). Its callback URL must be
+    # {frontend_origin}/api/auth/github/callback. Webhooks need a publicly reachable base URL that forwards to
+    # this installation (a tunnel or reverse proxy); without it, webhooks cannot be registered.
+    github_client_id: str = ""
+    github_client_secret: str = ""
+    github_webhook_base_url: str = ""
+
+    @property
+    def github_configured(self) -> bool:
+        return bool(self.github_client_id and self.github_client_secret)
+
     @property
     def google_configured(self) -> bool:
         return bool(self.google_client_id and self.google_client_secret)

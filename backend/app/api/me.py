@@ -44,8 +44,15 @@ async def me_json(db: AsyncSession, user: User) -> dict:
     return {
         "id": str(user.id), "username": user.username, "email": user.email, "name": user.display_name,
         "avatar_url": user.avatar_url, "is_admin": user.is_admin, "created_at": user.created_at.isoformat(),
-        "identities": [{"provider": i.provider, "email": i.email, "linked_at": i.created_at.isoformat(),
-                        "last_login_at": i.last_login_at.isoformat() if i.last_login_at else None}
+        # Credentials are described, never returned: whether one is stored, its scopes and when it was granted.
+        "identities": [{"provider": i.provider, "email": i.email, "login": i.login,
+                        "linked_at": i.created_at.isoformat(),
+                        "last_login_at": i.last_login_at.isoformat() if i.last_login_at else None,
+                        "has_credential": bool(i.access_token_encrypted),
+                        "scopes": (i.scopes or "").split(),
+                        "credential_granted_at": i.token_updated_at.isoformat() if i.token_updated_at else None,
+                        "credential_checked_at": i.token_checked_at.isoformat() if i.token_checked_at else None,
+                        "credential_error": i.token_error}
                        for i in identities],
         "preferences": preferences_of(user),
     }

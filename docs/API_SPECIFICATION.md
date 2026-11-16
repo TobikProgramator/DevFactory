@@ -29,8 +29,70 @@ Event types include `agent_started`, `agent_completed`, `agent_failed`, `task_as
 |---|---|---|---|
 | GET | `/api/auth/google/start` | Redirect to Google sign-in (PKCE, state, nonce). |  |
 | GET | `/api/auth/google/callback` | Google redirect target: validates, applies the allowlist, opens a session and redirects to `/` (or `/?auth_error=<code>`). |  |
+| GET | `/api/auth/github/start` | Redirect to GitHub sign-in (state, PKCE, identity scopes only). |  |
+| POST | `/api/auth/github/link` | Start linking GitHub to the signed-in account; returns `authorize_url`. `access` is `identity` or `repositories`. |  |
+| GET | `/api/auth/github/callback` | GitHub redirect target for both flows. Sign-in ends at `/` (or `/?auth_error=<code>`); linking ends at `/settings?section=integrations&github=linked` (or `&github_error=<code>`). |  |
 | POST | `/api/auth/logout` | Logout |  |
 | GET | `/api/auth/status` | Whether the caller is signed in, the user, the CSRF token, and whether Google sign-in is configured |  |
+
+### Account
+
+| Method | Path | Summary |
+|---|---|---|
+| GET | `/api/me` | Profile, linked identities (credentials described, never returned) and preferences |
+| PATCH | `/api/me` | Change the display name |
+| PUT | `/api/me/preferences` | Partial update of preferences |
+| GET | `/api/me/sessions` | Active sessions |
+| DELETE | `/api/me/sessions/{id}` | Revoke one of your other sessions |
+| POST | `/api/me/sessions/revoke-others` | Revoke every session but this one |
+| GET | `/api/me/alerts` | Recent security events |
+
+### GitHub
+
+GitHub calls are made with the caller's own stored credential. Errors carry a `code` next to `detail`:
+`not_linked`, `no_repository_access`, `credential_invalid` (all 409), `forbidden` (403), `not_found` (404),
+`rate_limited` (429), `rejected` (422), `invalid_input` (422), `github_unavailable` / `github_unreachable` (502),
+`github_timeout` (504).
+
+Every endpoint marked **confirm** changes something on GitHub (or the connection) and requires a `confirm`
+value naming the target, in the JSON body for POST/PUT/PATCH and as a query parameter for DELETE. Without the
+exact value the answer is 428 and nothing is sent to GitHub. `P` stands for `/api/projects/{project_id}/github`.
+
+| Method | Path | Summary | confirm |
+|---|---|---|---|
+| GET | `/api/github/status` | Whether GitHub is configured and linked, granted scopes, credential state |  |
+| POST | `/api/github/verify` | Ask GitHub whether the stored credential still works |  |
+| GET | `/api/github/repos` | Repositories the account can reach (`q`, `visibility`, `page`, `per_page`) |  |
+| POST | `/api/github/repos` | Create an empty repository | `create <private\|public> repository <login>/<name>` |
+| DELETE | `/api/github/access` | Delete and revoke the stored credential | `remove repository access` |
+| DELETE | `/api/github/link` | Unlink GitHub (refused if it is the only sign-in method) | `unlink github` |
+| GET | `P` | Connection, webhook and the caller's GitHub state |  |
+| PUT | `P` | Connect a repository (`owner`, `name`) | `connect <owner>/<repo>` |
+| DELETE | `P` | Disconnect | `disconnect <owner>/<repo>` |
+| POST | `P/sync` | Refresh stored metadata from GitHub |  |
+| GET | `P/branches`, `P/commits`, `P/commits/{sha}`, `P/contents` | Browse code |  |
+| GET | `P/issues`, `P/issues/meta`, `P/issues/{n}` | Issues, labels, milestones, assignees, comments |  |
+| POST | `P/issues` | Create an issue | `create issue in <repo>` |
+| POST | `P/issues/{n}/comments` | Comment on an issue or pull request | `comment on <repo>#<n>` |
+| PATCH | `P/issues/{n}` | Close or reopen | `close <repo>#<n>` / `reopen <repo>#<n>` |
+| GET | `P/pulls`, `P/pulls/{n}` | Pull requests; detail includes commits, files, reviews, checks and merge state |  |
+| POST | `P/pulls` | Open a pull request | `open pull request <repo> <head> -> <base>` |
+| POST | `P/pulls/{n}/reviews` | Submit a review | `approve\|request changes\|comment <repo>#<n>` |
+| PUT | `P/pulls/{n}/merge` | Merge (`method`, and the reviewed head `sha`) | `<method> <repo>#<n>` |
+| GET | `P/actions/workflows`, `P/actions/runs`, `P/actions/runs/{id}`, `P/actions/jobs/{id}/logs` | Workflows, runs, jobs, steps and the end of a job log |  |
+| POST | `P/actions/runs/{id}/rerun` | Re-run all or failed jobs | `rerun <repo> run <id>` |
+| POST | `P/actions/runs/{id}/cancel` | Cancel a run | `cancel <repo> run <id>` |
+| POST | `P/actions/workflows/{id}/dispatch` | Start a workflow on a ref | `run workflow <id> on <repo>@<ref>` |
+| GET | `P/pages` | Pages status, builds and deployments |  |
+| POST | `P/pages` | Enable Pages from a branch | `enable pages for <repo> from <branch>:<path>` |
+| PUT | `P/pages` | Change domain, HTTPS or source | `update pages for <repo>: <changes>` |
+| POST | `P/pages/builds` | Request a build | `deploy pages for <repo>` |
+| GET | `P/projects` | GitHub Projects linked to the repository (read-only) |  |
+| POST | `P/webhook` | Register a webhook (needs `GITHUB_WEBHOOK_BASE_URL`) | `register webhook on <repo>` |
+| DELETE | `P/webhook` | Remove it | `remove webhook from <repo>` |
+| GET | `P/publish` | Preview pushing a local branch: target branch, commits, changes, and the `confirm` value |  |
+| POST | `P/publish` | Push the branch (never the default or a protected branch, never forced) | `push <repo>:<branch>@<first 12 of commit>` |
+| POST | `/api/github/webhooks/{id}` | GitHub's deliveries. No session; authenticated by `X-Hub-Signature-256`. |  |
 
 ### Projects
 

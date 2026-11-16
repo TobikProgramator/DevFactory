@@ -51,6 +51,49 @@ first allowed Google sign-in takes over that account with its projects and setti
 The first start builds the sandbox image inside the isolated Docker daemon, which takes several minutes. The
 "Sandbox" lamp in the top bar turns green when it is ready; the Execution environments page shows progress.
 
+### Set up GitHub (optional)
+
+GitHub adds a second way to sign in and lets a project be connected to a repository on github.com.
+
+1. On GitHub, open **Settings → Developer settings → OAuth Apps → New OAuth App**.
+2. Set the authorization callback URL to `http://localhost:3000/api/auth/github/callback`.
+3. Put the client ID and a generated client secret in `.env`, then run `docker compose up -d backend`:
+
+   ```bash
+   GITHUB_CLIENT_ID=Ov23...
+   GITHUB_CLIENT_SECRET=...
+   ```
+
+**Signing in and linking.** "Continue with GitHub" signs in an account whose GitHub identity is already linked,
+or creates one when the GitHub account's verified primary email is on `ALLOWED_EMAILS`. To add GitHub to an
+account you already use, sign in to it and choose **Settings → Integrations → GitHub → Link**. Accounts are
+never joined just because their email addresses match.
+
+**Permissions.** Sign-in and linking request only `read:user` and `user:email`, and no token is kept.
+Repository features are a separate, explicit grant in Settings that requests `repo` and `read:project`.
+`repo` is broad: GitHub cannot limit an OAuth app to chosen repositories, so the token can read and write every
+repository the account can reach. It is stored encrypted, never shown again, never given to agents or
+sandboxes, and removable in Settings (which also revokes it at GitHub). A GitHub App with per-repository
+permissions would be narrower; DevFactory does not support that yet.
+
+**Using it.** Each project has a **GitHub** tab: connect a repository (or create an empty one), browse its
+code, issues, pull requests, Actions runs, Pages and Projects, and publish a local branch as a pull request.
+The project's own repository stays local; nothing is imported or published unless you confirm it. Every action
+that changes something on GitHub shows the exact target and waits for confirmation.
+
+**Webhooks (optional).** GitHub can only deliver to a public HTTPS address. Point a tunnel or reverse proxy at
+port 3000 and set `GITHUB_WEBHOOK_BASE_URL=https://your-public-host`; a webhook can then be registered from the
+project's GitHub tab and is delivered to `https://your-public-host/api/github/webhooks/<id>`. Without it,
+GitHub views refresh when you open or refresh them.
+
+**Upgrading.** The new tables are created by `alembic upgrade head`, which the backend runs on start.
+
+**Limits.** DevFactory does not import an existing GitHub repository into a project. A project's history is
+unrelated to a repository that already has commits, so GitHub will refuse a pull request between them; publish
+to an empty repository, or to one that started from this project. Pushes that change files under
+`.github/workflows` are rejected by GitHub because the `workflow` scope is deliberately not requested. Agents
+never push or open pull requests by themselves: a person does, from the GitHub tab.
+
 ### Add a model provider
 
 Either open **Settings → Model providers**, edit a provider, paste the key and press **Check connection**, or
@@ -129,6 +172,8 @@ scripts/     setup.sh
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL` | Optional provider credentials from the environment. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google OAuth client used for sign-in. Required. |
 | `ALLOWED_EMAILS` | Comma-separated Google addresses allowed to sign in. Required. |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth app for sign-in, linking and repository features. Optional. |
+| `GITHUB_WEBHOOK_BASE_URL` | Public HTTPS address that forwards to this installation; needed only for webhooks. Optional. |
 | `AUTO_RESUME_WORKFLOWS` | `true` resumes interrupted workflows automatically when the backend starts. |
 
 Ports, all bound to 127.0.0.1: 3000 (UI), 8000 (API and WebSocket), 4100–4119 (project previews).

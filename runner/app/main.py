@@ -246,6 +246,9 @@ class GitReq(BaseModel):
     stat_only: bool = False
     abort_on_conflict: bool = True
     sha: str | None = None
+    remote_url: str | None = None
+    remote_branch: str | None = None
+    token: str | None = None  # GitHub credential for one push; never logged or stored
 
 
 @api.post("/projects/{pid}/git/{op}")
@@ -279,6 +282,8 @@ async def git_op(pid: str, op: str, req: GitReq) -> dict:
             if not req.sha:
                 raise HTTPException(400, "sha is required")
             return await gitops.reset_main(pid, req.sha)
+        case "push":
+            return await gitops.push(pid, req.sha or "", req.remote_url or "", req.remote_branch or "", req.token or "")
         case "ahead":
             res = await gitops.git(pid, None, "rev-list", "--count", f"{req.base or 'main'}..{req.head}", check=False)
             return {"ahead": int(res.out.strip() or 0) if res.ok else 0}

@@ -28,7 +28,7 @@ import { MenuItem, Popover } from "./ui/popover";
 
 const COLLAPSE_KEY = "devfactory:sidebar-collapsed";
 type AuthStatus = {
-  authenticated: boolean; providers: { google: GoogleProvider }; user: AvatarUser | null; csrf_token: string | null;
+  authenticated: boolean; providers: { google: GoogleProvider; github?: GoogleProvider }; user: AvatarUser | null; csrf_token: string | null;
 };
 
 /** The landing-page preference applies once per page load, so clicking Dashboard later still goes to the dashboard. */
@@ -76,7 +76,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   if (!data) return <Loading label="Connecting" />;
   if (data.csrf_token) setCsrf(data.csrf_token);
   if (!data.authenticated || !data.user) {
-    return <Login google={data.providers.google} error={authError} />;
+    return <Login google={data.providers.google} github={data.providers.github} error={authError} />;
   }
   return <SignedIn user={data.user}>{children}</SignedIn>;
 }

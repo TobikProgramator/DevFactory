@@ -33,6 +33,7 @@ export const PROJECT_TABS = [
   { id: "overview", label: "Overview" }, { id: "code", label: "Code" }, { id: "issues", label: "Issues" },
   { id: "pulls", label: "Pull requests" }, { id: "actions", label: "Actions" }, { id: "agents", label: "Agents" },
   { id: "tests", label: "Tests" }, { id: "docs", label: "Docs" }, { id: "preview", label: "Preview" },
+  { id: "github", label: "GitHub" },
   { id: "settings", label: "Settings" },
 ] as const;
 export type ProjectTab = (typeof PROJECT_TABS)[number]["id"];

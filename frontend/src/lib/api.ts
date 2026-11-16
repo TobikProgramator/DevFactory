@@ -6,9 +6,12 @@ let csrf: string | null = null;
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** A machine-readable reason, when the server gives one (GitHub errors do: "not_linked", "forbidden", ...). */
+  code: string | null;
+  constructor(status: number, message: string, code: string | null = null) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -45,7 +48,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     if (res.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/")) {
       window.dispatchEvent(new Event("devfactory:unauthenticated"));
     }
-    throw new ApiError(res.status, detailOf(data, res.statusText || `Request failed (${res.status})`));
+    const code = data && typeof data === "object" && typeof (data as { code?: unknown }).code === "string" ? (data as { code: string }).code : null;
+    throw new ApiError(res.status, detailOf(data, res.statusText || `Request failed (${res.status})`), code);
   }
   return data as T;
 }

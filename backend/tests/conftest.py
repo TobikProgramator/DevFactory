@@ -32,8 +32,11 @@ os.environ["RATE_LIMIT_PER_MINUTE"] = "100000"
 os.environ["LOGIN_RATE_LIMIT_PER_MINUTE"] = "100000"
 os.environ["GOOGLE_CLIENT_ID"] = "test-client.apps.googleusercontent.com"
 os.environ["GOOGLE_CLIENT_SECRET"] = "test-secret"
-os.environ["ALLOWED_EMAILS"] = "tester@example.com, Other@Example.com; legacy@example.com"
+os.environ["ALLOWED_EMAILS"] = "tester@example.com, Other@Example.com; legacy@example.com, gh-new@example.com"
 os.environ["FRONTEND_ORIGIN"] = "http://test"
+os.environ["GITHUB_CLIENT_ID"] = "gh-test-client"
+os.environ["GITHUB_CLIENT_SECRET"] = "gh-test-secret"
+os.environ["GITHUB_WEBHOOK_BASE_URL"] = "https://devfactory.example.com"
 
 import pytest_asyncio  # noqa: E402
 

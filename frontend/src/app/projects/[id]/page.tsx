@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  BookOpen, CircleDot, Code2, FlaskConical, FolderGit2, GitPullRequest, LayoutDashboard, MonitorPlay, PlayCircle, Settings, Users,
+  BookOpen, CircleDot, Code2, FlaskConical, FolderGit2, Github, GitPullRequest, LayoutDashboard, MonitorPlay, PlayCircle, Settings, Users,
   type LucideIcon,
 } from "lucide-react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -12,6 +12,7 @@ import { AgentsRoster } from "@/components/agents-grid";
 import { PreviewPanel } from "@/components/preview-panel";
 import { ActionsView } from "@/components/repo/actions";
 import { CodeView } from "@/components/repo/code";
+import { GitHubView } from "@/components/repo/github";
 import { IssuesView } from "@/components/repo/issues";
 import { DocsView, RepoOverview, SettingsView } from "@/components/repo/overview";
 import { PullsView, toPRs, type Review } from "@/components/repo/pulls";
@@ -25,7 +26,7 @@ import type { AgentInfo, ProjectDetail, Task } from "@/lib/types";
 
 const TAB_ICON: Record<ProjectTab, LucideIcon> = {
   overview: LayoutDashboard, code: Code2, issues: CircleDot, pulls: GitPullRequest, actions: PlayCircle, agents: Users,
-  tests: FlaskConical, docs: BookOpen, preview: MonitorPlay, settings: Settings,
+  tests: FlaskConical, docs: BookOpen, preview: MonitorPlay, github: Github, settings: Settings,
 };
 
 export default function ProjectPage() {
@@ -89,6 +90,7 @@ export default function ProjectPage() {
         {tab === "tests" && <TestsPanel projectId={id} canRun />}
         {tab === "docs" && <DocsView project={project} />}
         {tab === "preview" && <PreviewPanel projectId={id} />}
+        {tab === "github" && <GitHubView projectId={id} />}
         {tab === "settings" && <SettingsView project={project} />}
       </div>
     </div>

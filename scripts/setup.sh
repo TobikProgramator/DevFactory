@@ -12,6 +12,6 @@ ensure RUNNER_TOKEN "$(gen 32)"
 ensure DEVFACTORY_SECRET_KEY "$(fernet)"
 grep -q "^ANTHROPIC_API_KEY=" .env || echo "ANTHROPIC_API_KEY=" >> .env
 grep -q "^OPENAI_API_KEY=" .env || echo "OPENAI_API_KEY=" >> .env
-for k in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET ALLOWED_EMAILS; do grep -q "^$k=" .env || echo "$k=" >> .env; done
+for k in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET ALLOWED_EMAILS GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET GITHUB_WEBHOOK_BASE_URL; do grep -q "^$k=" .env || echo "$k=" >> .env; done
 echo ".env ready. Sign-in needs GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and ALLOWED_EMAILS (see README)."
 echo "Provider keys are optional here; you can also add them in Settings → Providers."

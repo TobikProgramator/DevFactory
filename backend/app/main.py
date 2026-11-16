@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from . import tools  # noqa: F401  (registers all tools)
-from .api import auth, me, projects, providers, system, usage, work, workspace, ws
+from .api import auth, github, me, projects, providers, system, usage, work, workspace, ws
 from .api.deps import api_rate_limit
 from .core.config import get_settings
 from .core.db import session_scope
@@ -15,6 +15,7 @@ from .core.redis import close_redis
 from .execution.client import get_runner
 from .orchestrator import manager
 from .services.bootstrap import seed
+from .services.github import GitHubError
 
 settings = get_settings()
 configure_logging(settings.log_level)
@@ -51,12 +52,18 @@ async def security_headers(request: Request, call_next):
     return response
 
 
+@app.exception_handler(GitHubError)
+async def github_error(request: Request, exc: GitHubError) -> JSONResponse:
+    """A GitHub failure, already reduced to a safe message and a machine-readable code the interface can act on."""
+    return JSONResponse({"detail": exc.message, "code": exc.code}, status_code=exc.status)
+
+
 @app.exception_handler(Exception)
 async def unhandled(request: Request, exc: Exception) -> JSONResponse:
     log.error("unhandled_error", path=request.url.path, error=repr(exc))
     return JSONResponse({"detail": "Internal server error"}, status_code=500)
 
 
-for r in (auth.router, me.router, projects.router, work.router, workspace.router, usage.router, providers.router, system.router):
+for r in (auth.router, me.router, github.router, projects.router, work.router, workspace.router, usage.router, providers.router, system.router):
     app.include_router(r, prefix="/api", dependencies=[Depends(api_rate_limit)])
 app.include_router(ws.router)

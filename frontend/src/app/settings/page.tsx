@@ -5,10 +5,11 @@ import Link from "next/link";
 import useSWR, { useSWRConfig } from "swr";
 
 import {
-  Bot, Check, CircleUserRound, Laptop, Monitor, Moon, Palette, Plug, ScrollText, ShieldCheck, SlidersHorizontal,
+  Bot, Check, CircleUserRound, Github, Laptop, Monitor, Moon, Palette, Plug, ScrollText, ShieldCheck, SlidersHorizontal,
   Smartphone, Sun, Bell, type LucideIcon,
 } from "lucide-react";
 
+import { useConfirm } from "@/components/repo/github-shared";
 import { Avatar, displayName } from "@/components/ui/avatar";
 import { Button, Empty, ErrorNote, Field, Loading, Modal, Notice, Panel, Status, Tag } from "@/components/ui/primitives";
 import { cn } from "@/lib/cn";
@@ -168,7 +169,6 @@ function Profile({ me }: { me: Me }) {
   const [state, setState] = React.useState<SaveState>({ status: "idle" });
   const trimmed = name.replace(/\s+/g, " ").trim();
   const invalid = !trimmed ? "Enter a name." : trimmed.length > 80 ? "Use 80 characters or fewer." : null;
-  const google = me.identities.find((i) => i.provider === "google");
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -210,7 +210,7 @@ function Profile({ me }: { me: Me }) {
             <dt className="text-muted">Username</dt><dd className="truncate font-mono text-xs leading-5 text-ink">{me.username}</dd>
             <dt className="text-muted">Role</dt><dd>{me.is_admin ? "Administrator" : "Member"}</dd>
             <dt className="text-muted">Member since</dt><dd>{dateOnly(me.created_at)}</dd>
-            <dt className="text-muted">Signs in with</dt><dd>{google ? "Google" : "No linked account"}</dd>
+            <dt className="text-muted">Signs in with</dt><dd>{me.identities.map((i) => PROVIDER_NAME[i.provider] ?? i.provider).join(", ") || "No linked account"}</dd>
           </dl>
         </div>
         <div className="max-md:order-first">
@@ -638,9 +638,140 @@ function Integrations({ me }: { me: Me }) {
           Google is how you sign in, so it cannot be disconnected here. Who may sign in is controlled by <code className="font-mono text-ink">ALLOWED_EMAILS</code> on the server.
         </p>
       </div>
+      <SubTitle>GitHub</SubTitle>
+      <GitHubAccount me={me} />
       <SubTitle>Model providers</SubTitle>
       <Providers admin={me.is_admin} />
     </>
+  );
+}
+
+const PROVIDER_NAME: Record<string, string> = { google: "Google", github: "GitHub" };
+const SCOPE_HELP: Record<string, string> = {
+  "read:user": "Read your GitHub profile (name and picture).",
+  "user:email": "Read your verified email addresses, to check the sign-in allowlist.",
+  repo: "Read and write every repository your account can reach, public and private: code, issues, pull requests, Actions, Pages and webhooks. GitHub does not let an OAuth app be limited to chosen repositories.",
+  "read:project": "Read GitHub Projects, to display them.",
+};
+const GITHUB_ERRORS: Record<string, string> = {
+  cancelled: "You cancelled on GitHub. Nothing was changed.",
+  state_mismatch: "That attempt expired or did not start here. Try again.",
+  github_failed: "GitHub did not complete the request. Try again.",
+  link_session_expired: "Your DevFactory session changed while you were on GitHub. Sign in and start again.",
+  github_already_linked: "That GitHub account is already linked to a different DevFactory account. Unlink it there first.",
+  github_other_linked: "A different GitHub account is already linked to your account. Unlink it before linking another.",
+};
+type GitHubStatus = {
+  configured: boolean; linked: boolean; login: string | null; has_credential: boolean; scopes: string[]; credential_error: string | null;
+  scopes_requested: { identity: string[]; repositories: string[] };
+};
+
+function ScopeList({ scopes }: { scopes: string[] }) {
+  return (
+    <ul className="space-y-1.5">
+      {scopes.map((s) => <li key={s} className="flex gap-2 text-xs"><code className="shrink-0 font-mono text-ink">{s}</code><span className="text-muted">{SCOPE_HELP[s] ?? "Granted to DevFactory."}</span></li>)}
+    </ul>
+  );
+}
+
+function GitHubAccount({ me }: { me: Me }) {
+  const { mutate: globalMutate } = useSWRConfig();
+  const { data: gh, error, mutate } = useSWR<GitHubStatus>("/github/status");
+  const [outcome, setOutcome] = useQueryParam("github");
+  const [failure, setFailure] = useQueryParam("github_error");
+  const [ask, dialog] = useConfirm();
+  const [note, setNote] = React.useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const ident = me.identities.find((i) => i.provider === "github");
+  const onlyIdentity = me.identities.length <= 1;
+  const refresh = async () => { await mutate(); await globalMutate("/me"); };
+
+  if (error) return <ErrorNote error={error} />;
+  if (!gh) return <Loading />;
+  if (!gh.configured) {
+    return (
+      <div className="rounded-lg border border-line bg-surface px-4 py-3.5 text-sm text-muted">
+        GitHub is not set up on this installation. An administrator creates a GitHub OAuth app with the callback URL{" "}
+        <code className="break-all font-mono text-xs text-ink">{typeof window !== "undefined" ? window.location.origin : ""}/api/auth/github/callback</code> and sets{" "}
+        <code className="font-mono text-ink">GITHUB_CLIENT_ID</code> and <code className="font-mono text-ink">GITHUB_CLIENT_SECRET</code> in <code className="font-mono text-ink">.env</code>.
+      </div>
+    );
+  }
+
+  const start = (access: "identity" | "repositories") => ask({
+    title: access === "repositories" ? "Grant repository access" : "Link your GitHub account",
+    label: "Continue to GitHub",
+    target: [["DevFactory account", me.email ?? me.username], ["GitHub asks you to approve", <ScopeList key="s" scopes={gh.scopes_requested[access]} />]],
+    effect: access === "repositories"
+      ? "GitHub shows you these permissions to approve. DevFactory then stores an access token, encrypted, and uses it only when you browse or act on a repository here. You can remove it at any time."
+      : "GitHub confirms which account is yours. DevFactory stores no access token: you can sign in with GitHub, and nothing else.",
+    run: async () => {
+      const r = await api.post<{ authorize_url: string }>("/auth/github/link", { access });
+      window.location.assign(r.authorize_url);
+      await new Promise(() => undefined);  // keep the dialog busy until the browser leaves
+    },
+  });
+
+  async function check() {
+    setBusy(true); setNote(null);
+    try { const r = await api.post<{ login: string }>("/github/verify"); setNote({ ok: true, text: `GitHub accepts the credential (signed in there as ${r.login}).` }); }
+    catch (e) { setNote({ ok: false, text: errorMessage(e) }); }
+    finally { setBusy(false); await refresh(); }
+  }
+
+  return (
+    <div className="space-y-3">
+      {dialog}
+      {outcome === "linked" && <Notice tone="mint">GitHub is linked. <button className="underline" onClick={() => setOutcome(null)}>Dismiss</button></Notice>}
+      {failure && <Notice tone="rose">{GITHUB_ERRORS[failure] ?? "Linking GitHub failed."} <button className="underline" onClick={() => setFailure(null)}>Dismiss</button></Notice>}
+      {note && <Notice tone={note.ok ? "mint" : "rose"}>{note.text}</Notice>}
+      <div className="rounded-lg border border-line bg-surface">
+        <div className="flex flex-wrap items-start gap-4 px-4 py-3.5">
+          <span className="flex h-9 w-9 items-center justify-center rounded-md border border-line bg-raised"><Github className="h-5 w-5 text-ink" aria-hidden /></span>
+          <div className="min-w-0 flex-1">
+            <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-ink">GitHub
+              <Status status={!ident ? "not_configured" : gh.credential_error ? "error" : "ok"}
+                label={!ident ? "Not linked" : gh.credential_error ? "Needs reconnecting" : gh.has_credential ? "Linked, with repository access" : "Linked for sign-in only"} />
+            </p>
+            {ident && <p className="mt-0.5 font-mono text-xs text-muted">{ident.login}{ident.email ? ` · ${ident.email}` : ""}</p>}
+            {ident && <p className="mt-1 text-xs text-muted">Linked {dateOnly(ident.linked_at)}{ident.credential_granted_at ? ` · access granted ${dateTime(ident.credential_granted_at)}` : ""}{ident.credential_checked_at ? ` · last confirmed by GitHub ${timeAgo(ident.credential_checked_at)}` : ""}</p>}
+            {gh.credential_error && <p className="mt-1 text-xs text-rose">{gh.credential_error} Reconnect to continue using repositories.</p>}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {!ident && <Button size="sm" onClick={() => start("identity")}>Link for sign-in only…</Button>}
+            {!ident && <Button size="sm" variant="primary" onClick={() => start("repositories")}>Link with repository access…</Button>}
+            {ident && !gh.has_credential && <Button size="sm" variant="primary" onClick={() => start("repositories")}>Grant repository access…</Button>}
+            {ident && gh.has_credential && <Button size="sm" busy={busy} onClick={check}>Check connection</Button>}
+            {ident && gh.has_credential && <Button size="sm" onClick={() => start("repositories")}>Reconnect…</Button>}
+          </div>
+        </div>
+        {ident && gh.has_credential && (
+          <div className="border-t border-line px-4 py-3">
+            <p className="label">Permissions granted to DevFactory</p>
+            <ScopeList scopes={gh.scopes} />
+            <p className="mt-2 text-xs text-muted">The token is stored encrypted, is never shown again and never reaches agents or their sandboxes. Every change DevFactory makes on GitHub asks for your confirmation first.</p>
+          </div>
+        )}
+        {ident && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3">
+            {gh.has_credential && <Button size="sm" variant="ghost" onClick={() => ask({
+              title: "Remove repository access", label: "Remove access", danger: true,
+              target: [["GitHub account", ident.login ?? ""], ["Stays linked", "yes, for sign-in"]],
+              effect: "The stored token is deleted and revoked at GitHub, and webhooks you registered are removed. Connected projects stay connected, but you cannot browse or act on their repositories until you grant access again.",
+              run: async () => { await api.del(`/github/access?confirm=${encodeURIComponent("remove repository access")}`); await refresh(); },
+            })}>Remove repository access…</Button>}
+            <Button size="sm" variant="ghost" disabled={onlyIdentity} onClick={() => ask({
+              title: "Unlink GitHub", label: "Unlink GitHub", danger: true,
+              target: [["GitHub account", ident.login ?? ""], ["DevFactory account", me.email ?? me.username]],
+              effect: "The link is removed, any stored token is deleted and DevFactory's authorisation is revoked at GitHub. You can no longer sign in with this GitHub account until you link it again.",
+              run: async () => { await api.del(`/github/link?confirm=${encodeURIComponent("unlink github")}`); await refresh(); },
+            })}>Unlink GitHub…</Button>
+            {onlyIdentity && <span className="text-xs text-muted">GitHub is the only way you sign in, so it cannot be unlinked.</span>}
+          </div>
+        )}
+      </div>
+      <p className="text-xs text-muted">Connect a repository to a project from the project&apos;s GitHub tab. A GitHub App with per-repository permissions would be narrower than an OAuth token; DevFactory does not support that yet.</p>
+    </div>
   );
 }
 
@@ -826,7 +957,6 @@ function Security({ me }: { me: Me }) {
   const { data: alerts } = useSWR<Alert[]>("/me/alerts");
   const [busy, setBusy] = React.useState<string | null>(null);
   const [err, setErr] = React.useState<string | null>(null);
-  const google = me.identities.find((i) => i.provider === "google");
   const others = (sessions ?? []).filter((s) => !s.current);
 
   async function act(key: string, fn: () => Promise<unknown>) {
@@ -840,10 +970,14 @@ function Security({ me }: { me: Me }) {
       <SectionTitle title="Sessions & security" description="How you sign in, where you are signed in, and recent security events on your account." />
       <SubTitle>Authentication</SubTitle>
       <dl className="grid max-w-xl grid-cols-[160px_minmax(0,1fr)] gap-x-4 gap-y-2.5 rounded-lg border border-line bg-surface px-4 py-3 text-sm">
-        <dt className="text-muted">Method</dt><dd className="flex items-center gap-2"><GoogleMark /> Google</dd>
-        <dt className="text-muted">Account</dt><dd className="truncate font-mono text-xs leading-5">{google?.email ?? me.email}</dd>
-        <dt className="text-muted">Last sign-in</dt><dd>{google?.last_login_at ? dateTime(google.last_login_at) : "–"}</dd>
-        <dt className="text-muted">Password</dt><dd className="text-muted">None. DevFactory never stores a password; Google handles sign-in, including 2-step verification.</dd>
+        {me.identities.map((i) => (
+          <React.Fragment key={i.provider}>
+            <dt className="flex items-center gap-2 text-muted">{i.provider === "google" ? <GoogleMark /> : <Github className="h-5 w-5" aria-hidden />}{PROVIDER_NAME[i.provider] ?? i.provider}</dt>
+            <dd className="min-w-0"><span className="block truncate font-mono text-xs leading-5">{i.login ?? i.email ?? me.email}</span>
+              <span className="block text-xs text-muted">Last sign-in {i.last_login_at ? dateTime(i.last_login_at) : "never"}</span></dd>
+          </React.Fragment>
+        ))}
+        <dt className="text-muted">Password</dt><dd className="text-muted">None. DevFactory never stores a password; your identity provider handles sign-in, including 2-step verification.</dd>
       </dl>
 
       <SubTitle className="flex items-center justify-between gap-3">

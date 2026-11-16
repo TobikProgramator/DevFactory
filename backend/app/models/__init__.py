@@ -1,4 +1,5 @@
 from .base import Base, utcnow
+from .github import GitHubDelivery, GitHubRepoConnection, GitHubWebhook
 from .identity import AuditEvent, ProviderConfig, SystemSetting, User, UserIdentity, UserSession
 from .ops import DockerEnvironment, GitCommit, MergeReview, TestExecution, TestResult
 from .project import Artifact, Event, Project, ProjectConfig, ProjectRequirement

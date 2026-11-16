@@ -10,6 +10,8 @@ lives in repo.git, which generated code cannot reach.
 """
 from __future__ import annotations
 
+import base64
+import re
 import shutil
 from pathlib import Path
 
@@ -55,7 +57,8 @@ def repo_dir(pid: str) -> Path:
 
 
 async def git(pid: str, wt: str | None, *args: str, author: tuple[str, str] | None = None,
-              timeout: float = 120, check: bool = True, cap: int = 200_000) -> ProcResult:
+              timeout: float = 120, check: bool = True, cap: int = 200_000,
+              extra_env: dict[str, str] | None = None) -> ProcResult:
     repo = repo_dir(pid)
     if not repo.is_dir():
         raise HTTPException(404, "project repository not initialised")
@@ -72,7 +75,7 @@ async def git(pid: str, wt: str | None, *args: str, author: tuple[str, str] | No
         cmd += [f"--git-dir={admin}", f"--work-tree={cwd}"]
     name, email = author or PLATFORM_AUTHOR
     env = {**GIT_ENV, "GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email,
-           "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email}
+           "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email, **(extra_env or {})}
     res = await sh(*cmd, *args, cwd=cwd, env=env, timeout=timeout, as_sandbox_user=True, cap=cap)
     if check and not res.ok:
         raise HTTPException(409, f"git {' '.join(args[:2])} failed: {(res.err or res.out).strip()[:2000]}")
@@ -251,3 +254,36 @@ async def reset_main(pid: str, sha: str) -> dict:
     await git(pid, None, "merge-base", "--is-ancestor", sha, "main")
     await git(pid, "main", "reset", "--hard", sha)
     return await show(pid, "HEAD", "main")
+
+
+_GITHUB_REMOTE_RE = re.compile(r"^https://github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}\.git$")
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+async def push(pid: str, sha: str, remote_url: str, remote_branch: str, token: str) -> dict:
+    """Push one commit to one branch of a GitHub repository. Never forced, never a tag, never another host.
+
+    The credential arrives with the request and is handed to git through the process environment for this single
+    command: it is not written to the repository config, a remote URL, a credential store or any file, and
+    sandboxes (which run in a different Docker daemon) cannot see this process. HTTPS is enabled for this call
+    only; every other git invocation keeps all network protocols disabled.
+    """
+    if not _GITHUB_REMOTE_RE.match(remote_url or "") or ".." in remote_url:
+        raise HTTPException(400, "remote must be an https://github.com/<owner>/<repo>.git URL")
+    if not _SHA_RE.match(sha or ""):
+        raise HTTPException(400, "sha must be a full commit id")
+    check_branch(remote_branch)
+    if not token or any(c.isspace() for c in token):
+        raise HTTPException(400, "credential missing")
+    await git(pid, None, "cat-file", "-e", f"{sha}^{{commit}}")
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    env = {"GIT_CONFIG_COUNT": "3",
+           "GIT_CONFIG_KEY_0": "protocol.https.allow", "GIT_CONFIG_VALUE_0": "always",
+           "GIT_CONFIG_KEY_1": "http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_1": f"Authorization: Basic {basic}",
+           "GIT_CONFIG_KEY_2": "credential.helper", "GIT_CONFIG_VALUE_2": ""}
+    res = await git(pid, None, "push", "--porcelain", "--no-follow-tags", remote_url, f"{sha}:refs/heads/{remote_branch}",
+                    extra_env=env, timeout=170, check=False, cap=20_000)
+    detail = (res.out + "\n" + res.err).replace(token, "[credential]").replace(basic, "[credential]").strip()
+    if not res.ok:
+        raise HTTPException(409, f"git push was rejected: {detail[-1500:]}")
+    return {"pushed": True, "sha": sha, "remote_branch": remote_branch, "detail": detail[-600:]}

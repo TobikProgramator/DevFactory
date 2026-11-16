@@ -18,15 +18,19 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, Request, Response
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict
 from fastapi.responses import RedirectResponse
 from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.config import get_settings
 from ..core.db import get_db
-from ..core.security import new_token, token_hash
+from ..core.security import encrypt_secret, new_token, token_hash
 from ..models import User, UserIdentity, UserSession
+from ..services import github as gh
 from .deps import SESSION_COOKIE, audit, current_user, lookup_session, rate_limit
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -77,7 +81,10 @@ async def status(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
     return {"authenticated": found is not None,
             "providers": {"google": {"configured": s.google_configured,
                                      "allowlist_configured": bool(s.allowed_email_set),
-                                     "redirect_uri": _redirect_uri()}},
+                                     "redirect_uri": _redirect_uri()},
+                          "github": {"configured": s.github_configured,
+                                     "allowlist_configured": bool(s.allowed_email_set),
+                                     "redirect_uri": _github_redirect_uri()}},
             "user": _user_json(found[0]) if found else None,
             "csrf_token": found[1].csrf_token if found else None}
 
@@ -246,6 +253,186 @@ def _fail_redirect(code: str) -> RedirectResponse:
     resp = RedirectResponse(f"{get_settings().frontend_origin.rstrip('/')}/?auth_error={code}", status_code=302)
     resp.delete_cookie(OAUTH_COOKIE, path=OAUTH_COOKIE_PATH)
     return resp
+
+
+# ---- GitHub
+#
+# Two separate flows share one callback:
+#   login  GET  /auth/github/start   anyone; signs in an account that already has this GitHub identity, or creates
+#                                    one for an allowlisted, verified email. It never attaches GitHub to an existing
+#                                    account because the emails match: that would let whoever controls a GitHub
+#                                    address take over the DevFactory account of the same address.
+#   link   POST /auth/github/link    a signed-in user, with CSRF; attaches the GitHub identity to *their* account and,
+#                                    only if they ask for it, stores a credential for repository features.
+
+GITHUB_COOKIE = "df_github_oauth"
+GITHUB_COOKIE_PATH = "/api/auth/github"
+
+
+def _github_redirect_uri() -> str:
+    return get_settings().frontend_origin.rstrip("/") + "/api/auth/github/callback"
+
+
+def _github_authorize(response: Response, purpose: str, access: str, user_id: str = "") -> str:
+    """Set the short-lived flow cookie on `response` and return GitHub's authorization URL."""
+    s = get_settings()
+    state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(48)
+    scope = gh.SCOPES_REPOSITORIES if access == "repositories" else gh.SCOPES_IDENTITY
+    params = {"client_id": s.github_client_id, "redirect_uri": _github_redirect_uri(), "state": state, "scope": scope,
+              "code_challenge": _pkce_challenge(verifier), "code_challenge_method": "S256", "allow_signup": "false"}
+    response.set_cookie(GITHUB_COOKIE, ".".join([purpose, access, state, verifier, user_id]), httponly=True,
+                        samesite="lax", secure=s.cookie_secure, max_age=OAUTH_TTL_SECONDS, path=GITHUB_COOKIE_PATH)
+    return f"{gh.AUTHORIZE_URL}?{urlencode(params)}"
+
+
+@router.get("/github/start")
+async def github_start(request: Request) -> RedirectResponse:
+    await rate_limit(request, "login", get_settings().login_rate_limit_per_minute)
+    s = get_settings()
+    if not s.github_configured or not s.allowed_email_set:
+        return _fail_redirect("github_not_configured")
+    resp = RedirectResponse("/", status_code=302)
+    resp.headers["location"] = _github_authorize(resp, "login", "identity")
+    return resp
+
+
+class _LinkIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    access: Literal["identity", "repositories"] = "identity"
+
+
+@router.post("/github/link")
+async def github_link(body: _LinkIn, request: Request, response: Response,
+                      user: User = Depends(current_user)) -> dict:
+    """Start linking GitHub to the signed-in account. A POST with the CSRF token, so no other site can start it."""
+    await rate_limit(request, "login", get_settings().login_rate_limit_per_minute)
+    if not get_settings().github_configured:
+        raise HTTPException(409, "GitHub is not configured on this installation.")
+    return {"authorize_url": _github_authorize(response, "link", body.access, str(user.id))}
+
+
+def _github_done(purpose: str, error: str | None = None) -> RedirectResponse:
+    base = get_settings().frontend_origin.rstrip("/")
+    if purpose == "link":
+        url = f"{base}/settings?section=integrations&" + (f"github_error={error}" if error else "github=linked")
+    else:
+        url = f"{base}/?auth_error={error}" if error else f"{base}/"
+    resp = RedirectResponse(url, status_code=302)
+    resp.delete_cookie(GITHUB_COOKIE, path=GITHUB_COOKIE_PATH)
+    return resp
+
+
+@router.get("/github/callback")
+async def github_callback(request: Request, db: AsyncSession = Depends(get_db), code: str | None = None,
+                          state: str | None = None, error: str | None = None) -> RedirectResponse:
+    await rate_limit(request, "login", get_settings().login_rate_limit_per_minute)
+    stored = (request.cookies.get(GITHUB_COOKIE) or "").split(".")
+    purpose = stored[0] if len(stored) == 5 and stored[0] in ("login", "link") else "login"
+    token = None
+    try:
+        if len(stored) != 5 or stored[0] not in ("login", "link") or not state \
+                or not secrets.compare_digest(stored[2], state):
+            raise SignInError("state_mismatch")
+        if error:
+            raise SignInError("cancelled" if error == "access_denied" else "github_failed", error[:60])
+        if not code:
+            raise SignInError("github_failed", "no code")
+        _, access, _, verifier, link_user_id = stored
+        try:
+            grant = await gh.exchange_code(code, verifier, _github_redirect_uri())
+            token = grant["access_token"]
+            who = await gh.fetch_identity(token)
+        except gh.GitHubError as e:
+            raise SignInError("github_failed", e.code)
+        identity = (await db.execute(select(UserIdentity).where(
+            UserIdentity.provider == "github", UserIdentity.subject == who["id"]))).scalar_one_or_none()
+
+        if purpose == "link":
+            user = await _github_link(db, request, identity, who, link_user_id)
+            identity = identity or UserIdentity(user_id=user.id, provider="github", subject=who["id"])
+            db.add(identity)
+            identity.login, identity.email = who["login"], who["email"]
+            if access == "repositories":
+                identity.access_token_encrypted = encrypt_secret(token)
+                identity.scopes = " ".join(grant["scopes"])
+                identity.token_updated_at = identity.token_checked_at = datetime.now(timezone.utc)
+                identity.token_error = None
+                token = None  # kept: do not revoke below
+            request.state.user = user
+            await audit(db, request, "account.github_linked", "user", str(user.id),
+                        {"github_id": who["id"], "login": who["login"], "access": access, "scopes": grant["scopes"]})
+            await db.flush()
+            return _github_done("link")
+
+        user = await _github_sign_in(db, request, identity, who)
+    except SignInError as e:
+        await db.rollback()
+        await audit(db, request, "auth.login_failed" if purpose == "login" else "account.github_link_failed", "user",
+                    None, {"provider": "github", "reason": e.code, "detail": str(e)})
+        await db.commit()
+        return _github_done(purpose, e.code)
+    finally:
+        # Sign-in keeps no GitHub credential; neither does an identity-only link. Hand the token back.
+        if token:
+            await gh.revoke(token)
+
+    resp = _github_done("login")
+    await db.execute(delete(UserSession).where(UserSession.expires_at < datetime.now(timezone.utc)))
+    sess = await _open_session(db, request, resp, user)
+    request.state.user = user
+    await audit(db, request, "auth.login", "user", str(user.id), {"provider": "github", "session": str(sess.id)})
+    return resp
+
+
+async def _github_link(db: AsyncSession, request: Request, identity: UserIdentity | None, who: dict,
+                       link_user_id: str) -> User:
+    """Linking needs the same signed-in person who started it. The allowlist does not apply: they are already in."""
+    found = await lookup_session(db, request.cookies.get(SESSION_COOKIE))
+    if found is None or str(found[0].id) != link_user_id:
+        raise SignInError("link_session_expired")
+    user = found[0]
+    if identity is not None and identity.user_id != user.id:
+        raise SignInError("github_already_linked", who["id"])
+    other = (await db.execute(select(UserIdentity).where(
+        UserIdentity.user_id == user.id, UserIdentity.provider == "github",
+        UserIdentity.subject != who["id"]))).scalar_one_or_none()
+    if other is not None:
+        raise SignInError("github_other_linked", who["id"])
+    return user
+
+
+async def _github_sign_in(db: AsyncSession, request: Request, identity: UserIdentity | None, who: dict) -> User:
+    allowed = get_settings().allowed_email_set
+    now = datetime.now(timezone.utc)
+    if identity is not None:
+        user = await db.get(User, identity.user_id)
+        if user is None or not user.is_active:
+            raise SignInError("disabled")
+        # Removing an address from ALLOWED_EMAILS locks the account out through every provider.
+        if (user.email or "") not in allowed:
+            raise SignInError("not_allowed", user.email or "")
+        identity.login, identity.last_login_at = who["login"], now
+        if who["email"]:
+            identity.email = who["email"]
+        return user
+    email = who["email"]
+    if not email:
+        raise SignInError("github_email_unverified")
+    if email not in allowed:
+        raise SignInError("not_allowed", email)
+    if (await db.execute(select(User.id).where(User.email == email))).first():
+        # Same address, but nothing proves the GitHub account's owner owns the DevFactory account.
+        raise SignInError("account_link_required", email)
+    any_user = (await db.execute(select(User.id).limit(1))).first()
+    user = User(username=await _free_username(db, who["login"] or email), email=email, is_admin=any_user is None,
+                display_name=who["name"] or who["login"] or None, avatar_url=who["avatar_url"])
+    db.add(user)
+    await db.flush()
+    db.add(UserIdentity(user_id=user.id, provider="github", subject=who["id"], login=who["login"], email=email,
+                        last_login_at=now))
+    request.state.user = user
+    await audit(db, request, "auth.account_created", "user", str(user.id), {"provider": "github", "email": email})
+    return user
 
 
 @router.post("/logout")

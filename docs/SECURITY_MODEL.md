@@ -80,6 +80,44 @@ Use policy `off` after dependencies are installed if that matters for a project.
 - Rate limiting in Redis: 600 requests per minute per client, 10 per minute for sign-in.
 - All services bind to `127.0.0.1` only.
 
+## GitHub
+
+- **Sign-in and linking are separate.** `GET /auth/github/start` signs in a known GitHub identity or creates an
+  account for an allowlisted, verified email. `POST /auth/github/link` (session and CSRF token required) attaches
+  GitHub to the caller's account. A GitHub account is never attached to an existing DevFactory account because
+  the emails match; that sign-in is refused with instructions to link from Settings. The identity key is
+  GitHub's numeric account id, read from GitHub's API with the token just issued, never a username or email.
+  One GitHub identity belongs to at most one account, and an account holds at most one GitHub identity.
+- **Flow protection.** Authorization code flow with `state` and PKCE (S256); state, verifier, purpose and the
+  linking user's id travel in a 10-minute HttpOnly cookie scoped to the callback path. A link callback must
+  arrive with the session that started it.
+- **Least privilege.** Sign-in and identity-only links request `read:user user:email`, and that token is
+  revoked as soon as the profile has been read. Repository features require an explicit grant of
+  `repo read:project`. `repo` cannot be narrowed to chosen repositories for an OAuth app; this is stated in the
+  interface before the user goes to GitHub.
+- **Credentials.** Tokens and webhook secrets are encrypted with `DEVFACTORY_SECRET_KEY`. No API returns them;
+  `/api/me` and `/api/github/status` report only that a credential exists, its scopes and timestamps. They are
+  not written to logs or audit records. A 401 from GitHub marks the credential as needing reconnection.
+  Removing access deletes the token and revokes it at GitHub; unlinking revokes the whole authorization.
+- **Acting as the user.** Every GitHub call uses the caller's own token, so GitHub enforces that person's
+  repository permissions and attributes the action to them. Nobody uses another user's credential.
+- **Outbound requests.** Owner, repository, ref, commit and path values are validated before they are placed in
+  a URL. Requests carry a timeout and the API version. GitHub's response bodies are not passed to the browser:
+  errors are reduced to a status, a code and, for rejections, GitHub's one-line reason with a length cap.
+- **Webhooks.** `POST /api/github/webhooks/{id}` is the only unauthenticated GitHub endpoint. The HMAC-SHA256
+  signature is checked against the raw body with a per-hook secret, in constant time, before the body is
+  parsed. A repeated delivery id is acknowledged and ignored. Only the event name, action and issue, pull
+  request or run number are read; payloads are not stored, and their text is never treated as instructions.
+  A delivery only causes open views to refetch from GitHub.
+- **Publishing.** The execution service performs the push, because it owns the repositories. The token is sent
+  to it for that one call and given to `git` through the process environment: it is not written to the
+  repository config, a remote URL or any file, and sandboxes run under a different Docker daemon and cannot see
+  the process. The service accepts only `https://github.com/<owner>/<repo>.git`, pushes one commit to one
+  branch and never forces. The backend refuses the default branch and protected branches, and the confirmation
+  names the commit that was reviewed, so approval for one commit cannot publish another.
+- **Agents.** Agents have no GitHub tools and never receive a credential. Publishing, opening a pull request,
+  reviewing and merging are started by a person.
+
 ## Secrets
 
 - Provider API keys are encrypted with Fernet using `DEVFACTORY_SECRET_KEY` before they are stored. The API
@@ -98,7 +136,9 @@ Use policy `off` after dependencies are installed if that matters for a project.
 | Unrestricted network for generated code | Explicit confirmation flag. |
 | Send prompts and credentials to a non-default or non-local provider endpoint | Explicit confirmation flag. |
 | Cancel a workflow | Confirmation dialog. |
-| Publishing repositories, production deployment, changing infrastructure | Not possible: the platform has no such capability and agents have no credentials. |
+| Any change on GitHub: connect or disconnect a repository, create a repository, issue, comment or pull request, submit a review, merge, re-run, cancel or start a workflow, change or deploy Pages, register or remove a webhook, push a branch, remove GitHub access | A dialog names the repository, target and effect. The server requires a `confirm` value naming the same target (for example `merge octo/app#12`, or for a push the branch and commit) and answers 428 without it. |
+| Pushing to a default or protected branch, force-pushing, merging without a person | Not possible. |
+| Production deployment, changing infrastructure | Not possible: the platform has no such capability and agents have no credentials. |
 
 All of these, plus logins, configuration changes and terminal commands, are written to `audit_events`.
 

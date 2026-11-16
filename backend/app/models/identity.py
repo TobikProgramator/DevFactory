@@ -32,6 +32,15 @@ class UserIdentity(Base, UUIDMixin, TimestampMixin):
     subject: Mapped[str] = mapped_column(String(255))
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The provider's display handle (GitHub login). Informational: the key is always `subject`.
+    login: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # GitHub only: the OAuth token granted for repository features, encrypted with DEVFACTORY_SECRET_KEY.
+    # Never returned by any API and never written to logs or the audit trail.
+    access_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    scopes: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    token_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    token_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    token_error: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
 
 class UserSession(Base, UUIDMixin, TimestampMixin):

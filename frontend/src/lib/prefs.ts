@@ -17,7 +17,11 @@ export type Preferences = {
   density: "comfortable" | "compact"; reduced_motion: "system" | "reduce"; notifications: NotificationPrefs;
 };
 
-export type Identity = { provider: string; email: string | null; linked_at: string; last_login_at: string | null };
+export type Identity = {
+  provider: string; email: string | null; login: string | null; linked_at: string; last_login_at: string | null;
+  has_credential: boolean; scopes: string[]; credential_granted_at: string | null; credential_checked_at: string | null;
+  credential_error: string | null;
+};
 export type Me = {
   id: string; username: string; email: string | null; name: string | null; avatar_url: string | null;
   is_admin: boolean; created_at: string; identities: Identity[]; preferences: Preferences;
