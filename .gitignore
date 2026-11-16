@@ -15,3 +15,4 @@ node_modules/
 # Generated / IDE files
 frontend/next-env.d.ts
 .idea/
+*.tsbuildinfo
