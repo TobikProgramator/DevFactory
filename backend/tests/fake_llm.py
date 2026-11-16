@@ -79,6 +79,18 @@ def implement(key: str, brief: str, step: int) -> list[dict]:
                       new_text="A tiny calculator.\n\nRun tests with `python -m pytest -q`.\n")],
                 [call("complete_task", status="done", summary="README now documents how to run the tests.",
                       verification="Read the file back.")]][min(step, 1)]
+    if re.fullmatch(r"C\d+-T-001", key) and "negation" in brief:
+        # A quick change: one engineer adds the function and its test in the same task.
+        script = [[call("read_file", path="calc.py")],
+                  [call("edit_file", path="calc.py", old_text="def mul(a, b):", new_text="def neg(a):\n    return -a\n\n\ndef mul(a, b):"),
+                   call("write_file", path="tests/test_neg.py", content="from calc import neg\n\n\ndef test_neg():\n    assert neg(3) == -3\n")],
+                  [call("run_tests", command="python -m pytest -q")],
+                  [call("git_commit", message="Add neg() with a test")],
+                  [call("complete_task", status="done", summary="Added neg() and its test.",
+                        verification="python -m pytest -q passed (4 tests).", files_changed=["calc.py"])]]
+        return script[min(step, len(script) - 1)]
+    if re.fullmatch(r"C\d+-T-001", key):
+        key = "C2-T-001"  # later full rounds reuse the subtraction script
     script = scripts[key]
     return script[min(step, len(script) - 1)]
 
@@ -98,6 +110,16 @@ def respond(body: dict) -> tuple[str, list[dict]]:
             return "", [call("write_file", path="hack.txt", content="should be denied")]
         return "", [call("submit_document", title="Document", markdown="# Document\n\n" + LONG,
                          summary="A scripted planning document used by the automated test-suite.")]
+    if "submit_change_plan" in names:
+        # The Tech Lead sizes a change: small ones are planned on the spot, large ones get the full process.
+        if step == 0:
+            return "", [call("read_file", path="calc.py")]
+        state["sizing_brief"] = brief
+        if "thoroughly" in brief:
+            return "", [call("submit_change_plan", size="large", specialists=["software_architect"],
+                             reason="Restructuring the module needs a design first; nothing else is needed.")]
+        return "", [call("submit_change_plan", size="small", reason="One function and its test in calc.py.",
+                         tasks=[{**task("T-001", "Add negation to the calculator", "backend_engineer"), "complexity": "S"}])]
     if "submit_plan" in names:
         if step == 0:
             return "", [call("read_document", name="architecture")]

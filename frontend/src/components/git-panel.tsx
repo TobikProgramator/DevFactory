@@ -133,7 +133,7 @@ export function CommitView({ projectId, projectName, sha, onRolledBack }: { proj
     try {
       await api.post(`/projects/${projectId}/git/rollback`, { sha, confirm });
       setOpen(false);
-      await mutate((k) => typeof k === "string" && k.includes("/git/"), undefined, { revalidate: true });
+      await mutate((k) => typeof k === "string" && k.includes("/git/"));
       onRolledBack();
     } catch (e) {
       setErr(errorMessage(e));

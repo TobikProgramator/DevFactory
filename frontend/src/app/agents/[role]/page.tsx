@@ -140,7 +140,7 @@ function ConfigForm({ role, config, query }: { role: string; config: AgentConfig
         budget_usd: form.budget_usd === "" ? null : Number(form.budget_usd),
         budget_tokens: form.budget_tokens === "" ? null : Number(form.budget_tokens),
       });
-      await mutate((k) => typeof k === "string" && k.startsWith("/agents"), undefined, { revalidate: true });
+      await mutate((k) => typeof k === "string" && k.startsWith("/agents"));
       setNote({ ok: true, text: "Saved. Applies to this agent's next run." });
     } catch (err) {
       setNote({ ok: false, text: errorMessage(err) });

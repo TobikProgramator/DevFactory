@@ -76,6 +76,17 @@ async def claim_ready(project_id: str, limit: int) -> list[Task]:
         return list(rows)
 
 
+EFFORT_LEVELS = ("low", "medium", "high")
+EFFORT_BY_COMPLEXITY = {"S": 0, "M": 1, "L": 2}
+
+
+def effort_for(complexity: str | None, attempt: int = 1) -> str:
+    """Reasoning effort for a task: more for harder tasks, and one step more for each attempt after the first,
+    so a task that failed review is retried with more thought rather than the same again."""
+    level = EFFORT_BY_COMPLEXITY.get((complexity or "M").upper(), 1) + max(0, attempt - 1)
+    return EFFORT_LEVELS[min(level, len(EFFORT_LEVELS) - 1)]
+
+
 def task_brief(task: Task, dep_notes: list[str], conflicts: list[str]) -> str:
     criteria = "\n".join(f"- {c}" for c in task.acceptance_criteria) or "- (none given)"
     files = ", ".join(task.relevant_files) or "not specified"
@@ -189,7 +200,8 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
         async with _global_slots:
             outcome = await run_agent(project_id=project_id, role=task.agent_role, purpose="implement",
                                       brief=task_brief(task, dep_notes, conflicts), ctx=ctx,
-                                      result_tool=results.COMPLETE_TASK, workflow_id=wf_id)
+                                      result_tool=results.COMPLETE_TASK, workflow_id=wf_id,
+                                      effort=effort_for(task.complexity, task.iterations))
         try:
             await commit_worktree(ctx, f"{task.key}: {task.title}")
         except RunnerError as exc:  # unresolved conflict markers left behind
@@ -228,7 +240,8 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
         async with _global_slots:
             review = await run_agent(project_id=project_id, role="tech_lead", purpose="review",
                                      brief=review_brief(task, report, diff), ctx=lead_ctx,
-                                     result_tool=results.REVIEW, workflow_id=wf_id)
+                                     result_tool=results.REVIEW, workflow_id=wf_id,
+                                     effort=effort_for(task.complexity))
         raise_for_outcome(review, f"review of {task.key}")
         if not review.ok or not review.result:
             await _set_task(task_id, status="failed", finished_at=now(),

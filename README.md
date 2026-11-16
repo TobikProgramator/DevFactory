@@ -131,11 +131,24 @@ A project is not finished for good when its first build is delivered. Press **Re
 the project, describe what should be different, and a new round of work starts on the code as it is now. This
 works for projects DevFactory built and for projects started from a GitHub repository.
 
-The whole team works on the change, as in the first build: the Project Manager writes its requirements, the
-Architect and Designer describe how it fits the existing system, the Tech Lead plans it, engineers implement it
-on separate branches in isolated sandboxes, each branch is reviewed before it is merged, and QA, security review
-and a delivery decision follow. The agents are told to change only what the request needs and to keep
-everything else working.
+You only say what you want; the Tech Lead decides how much process it needs and involves only the agents the
+change requires:
+
+- **A small change** (appearance, wording, configuration, a bug fix, a modest addition) is planned in the same
+  step and goes straight to an engineer. No requirements or design documents, no security review, no delivery
+  review. Typically one task: plan, implement, review, test.
+- **A larger change** brings in specialists, but only the ones it needs: the Project Manager when the request
+  must be pinned down, the Architect when the data model, an API or the structure changes, the Designer when
+  the interface is reshaped, the Security Engineer when sensitive code is touched.
+
+Whatever the size, every task is implemented on its own branch in an isolated sandbox, reviewed by the Tech
+Lead before it is merged, and followed by the platform's own test run on `main`. Independent tasks are worked
+on at the same time. The agents are told to change only what the request needs and to keep everything else
+working, and the engineer who makes a change also writes its tests, so no separate test task is queued.
+
+Reasoning effort follows the task: tasks the Tech Lead marks as harder get more, and a task sent back by
+review is retried with more than the attempt before. An effort set on an agent under Agents → Configuration
+overrides this.
 
 - A round's documents are kept under `docs/changes/NN/`, next to the product's own documents, and its tasks are
   numbered `CN-T-001…`, so earlier rounds stay intact. The project's Overview lists every round and its request.
@@ -143,7 +156,7 @@ everything else working.
   tab as a pull request, as before.
 - One round runs at a time. Requesting a change after cancelling a round abandons that round's unfinished
   tasks.
-- A change costs model calls for every phase, including for small requests.
+- Sizing is the Tech Lead's judgement. The project's Overview shows what was decided for each round and why.
 
 ### Add a model provider
 

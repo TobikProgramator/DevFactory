@@ -74,9 +74,96 @@ async def _write_document(project_id: str, wf_id: uuid.UUID, kind: str, brief: s
                          f"docs: add {title}" + (f" for change {rnd.number}" if rnd.is_change else ""), role)
 
 
+NOT_WRITTEN = ("(Not written for this change: that specialist was not needed. Work from the change request and "
+               "the code.)")
+
+
+async def _document(project_id: str, kind: str, rnd) -> object | None:
+    """The round's own document of a kind, or None. An earlier round's document is about another piece of
+    work and must not be handed to this one as if it were current."""
+    art = await latest_artifact(project_id, kind)
+    if art is not None and rnd.since is not None and art.created_at < rnd.since:
+        return None
+    return art
+
+
+ONE_TASK_RULE = (
+    "- The engineer who makes a change also adds or updates the tests for it, in the same task. Do not create "
+    "separate tasks for tests, QA, verification or documentation: review and the platform's own test run happen "
+    "automatically after every task.\n")
+
+
+async def size_and_plan(project_id: str, wf_id: uuid.UUID, rnd) -> None:
+    """The Tech Lead decides how much process a change needs, and plans it on the spot when it is small.
+
+    The person only says what they want. A small change goes straight from this one call to implementation
+    (a quick round); a large one continues through requirements, architecture and design first (a full round).
+    """
+    project, cfg = await load_project(project_id)
+    brief = (
+        "A change has been requested. Decide how big it is, and if it is small, plan it now.\n\n" + CHANGE_RULES + "\n\n"
+        "Look at the code first (list_dir, read_file) to see where the change belongs.\n\n"
+        "size = small: a contained change you can plan confidently from the request and the code. Appearance, "
+        "wording, configuration, a bug fix, or a modest addition to something that exists, even across a few "
+        "files. It goes straight to implementation: no requirements or design documents are written.\n"
+        "size = large: a new feature area, a change to the data model or to an API contract other code depends "
+        "on, a redesign across many parts, security-sensitive work, or a request too unclear to plan without "
+        "writing its requirements down first. You plan it afterwards; submit no tasks now. In `specialists`, "
+        "name only the ones this change really needs, because each one adds time:\n"
+        + "".join(f"  - {role} ({ROLES[role].name}): {why}.\n" for role, why in results.CHANGE_SPECIALISTS.items())
+        + "  Leave out anyone whose work would not change what gets built. An empty list is fine: then you plan "
+        "the change from the request and the code.\n"
+        "When a contained change could go either way, choose small: speed matters, and every task is reviewed "
+        "and tested either way.\n\n"
+        "If small, plan it: the roles available are "
+        + ", ".join(f"{r} ({ROLES[r].name})" for r in results.BUILDER_ROLES) + ".\n"
+        "- Plan the smallest thing that does what was asked. Each task is implemented by one agent on its own "
+        "git branch and merged after your review.\n"
+        "- Normally that is ONE task for the one engineer best suited to it. When the request has clearly "
+        "independent parts, make them separate tasks with no dependency between them, on different files, so "
+        "they are worked on at the same time.\n"
+        + ONE_TASK_RULE +
+        "- Set each task's complexity honestly (S, M or L): harder tasks are given more reasoning effort.\n"
+        "- If the repository has no root devfactory.json manifest with a working test command, have a task add "
+        "it, because the platform verifies `main` with it.\n- Keys: T-001, T-002...\n\n"
+        + client_request(project, rnd.request))
+    outcome = await run_agent(project_id=project_id, role="tech_lead", purpose="plan", brief=brief,
+                              ctx=make_ctx(project_id, cfg, "tech_lead"), result_tool=results.CHANGE_PLAN,
+                              workflow_id=wf_id, tool_subset={"read_document", "list_dir", "read_file"})
+    raise_for_outcome(outcome, "sizing the change")
+    if not outcome.ok or not outcome.result:
+        raise WorkflowFailure(f"Tech Lead could not size the change: {outcome.error}")
+    decision = outcome.result
+    reason = str(decision.get("reason") or "")[:600]
+    if decision["size"] == "large":
+        team = [r for r in results.CHANGE_SPECIALISTS if r in (decision.get("specialists") or [])]
+        who = ", ".join(ROLES[r].name for r in team) or "no extra specialists"
+        await checkpoint(wf_id, "requirements", f"sized as a large change: {who}",
+                         {"mode": "full", "sizing": reason, "team": team})
+        await emit("change_sized", f"Tech Lead: a larger change, bringing in {who}. {reason}", project_id=project_id,
+                   agent_role="tech_lead", payload={"mode": "full", "team": team})
+        return
+    tasks = scope_keys(decision["tasks"], rnd.prefix)
+    plan = {"prd_assessment": f"Quick change: {reason}", "architecture_assessment": "Planned directly from the code.",
+            "tasks": tasks}
+    md = plan_markdown(plan)
+    plan_path = rnd.doc_path("docs/IMPLEMENTATION_PLAN.md")
+    await save_artifact(project_id, "plan", "Implementation Plan", md, "tech_lead", path=plan_path,
+                        data={"task_count": len(tasks), "mode": "quick"})
+    await commit_to_main(project_id, {plan_path: md + "\n"}, f"docs: add plan for change {rnd.number}", "tech_lead")
+    await create_tasks(project_id, tasks, "tech_lead")
+    await checkpoint(wf_id, "requirements", "sized as a small change: straight to work",
+                     {"mode": "quick", "sizing": reason, "team": []})
+    await emit("change_sized", f"Tech Lead: small change, {len(tasks)} task(s), going straight to work. {reason}",
+               project_id=project_id, agent_role="tech_lead", payload={"mode": "quick", "tasks": len(tasks)})
+
+
 async def phase_requirements(project_id: str, wf_id: uuid.UUID) -> None:
     rnd = await round_of(wf_id)
-    if await has_artifact(project_id, "prd", rnd.since):
+    if rnd.mode == "auto":
+        await size_and_plan(project_id, wf_id, rnd)
+        rnd = await round_of(wf_id)
+    if not rnd.needs("project_manager") or await has_artifact(project_id, "prd", rnd.since):
         return
     project, _ = await load_project(project_id)
     if rnd.is_change:
@@ -99,7 +186,9 @@ async def phase_requirements(project_id: str, wf_id: uuid.UUID) -> None:
 async def phase_design(project_id: str, wf_id: uuid.UUID, feedback: str | None = None) -> None:
     project, cfg = await load_project(project_id)
     rnd = await round_of(wf_id)
-    prd = await latest_artifact(project_id, "prd")
+    if rnd.quick:
+        return
+    prd = await _document(project_id, "prd", rnd)
     context = (f"{client_request(project, rnd.request)}\n\n<prd>\n{prd.content if prd else ''}\n</prd>\n\n"
                f"Platform facts: services provisioned for this project: {cfg.services or 'none'}; "
                f"network policy: {cfg.network_policy}.")
@@ -112,7 +201,7 @@ async def phase_design(project_id: str, wf_id: uuid.UUID, feedback: str | None =
                    "document instead of inventing interface work.\n\n"
                    if rnd.is_change else "Produce the UI/UX implementation specification for this project.\n\n")
     jobs = []
-    if feedback or not await has_artifact(project_id, "architecture", rnd.since):
+    if rnd.needs("software_architect") and (feedback or not await has_artifact(project_id, "architecture", rnd.since)):
         extra = ""
         if feedback:
             prev = await latest_artifact(project_id, "architecture")
@@ -120,7 +209,7 @@ async def phase_design(project_id: str, wf_id: uuid.UUID, feedback: str | None =
                      f"<revision_request>\n{feedback}\n</revision_request>\n\n<previous_architecture>\n"
                      f"{prev.content if prev else ''}\n</previous_architecture>\nSubmit the complete revised document.")
         jobs.append(_write_document(project_id, wf_id, "architecture", arch_task + context + extra))
-    if not feedback and not await has_artifact(project_id, "design_spec", rnd.since):
+    if rnd.needs("ui_ux_designer") and not feedback and not await has_artifact(project_id, "design_spec", rnd.since):
         jobs.append(_write_document(project_id, wf_id, "design_spec", design_task + context))
     if jobs:
         outs = await asyncio.gather(*jobs, return_exceptions=True)
@@ -188,17 +277,19 @@ async def phase_planning(project_id: str, wf_id: uuid.UUID) -> None:
             return
     project, cfg = await load_project(project_id)
     for _ in range(2):
-        prd = await latest_artifact(project_id, "prd")
-        arch = await latest_artifact(project_id, "architecture")
-        design = await latest_artifact(project_id, "design_spec")
+        prd = await _document(project_id, "prd", rnd)
+        arch = await _document(project_id, "architecture", rnd)
+        design = await _document(project_id, "design_spec", rnd)
         state = await get_state(wf_id)
-        may_revise = not state.get("architecture_revised")
+        may_revise = not state.get("architecture_revised") and arch is not None
+        one_task = ONE_TASK_RULE
         scope = (
             "- Cover exactly what the change needs and nothing else: the code change, tests that prove it (new "
             "or updated) with the existing tests still passing, and the README or other documentation where "
             "behaviour a user sees has changed. If the repository has no root devfactory.json manifest with "
             "working setup/test/preview commands, include one task that adds it, because the platform verifies "
             "`main` with it.\n"
+            + one_task +
             "- Prefer 1-6 tasks sized so one agent can finish each in a single focused session. A small change "
             "can be a single task. Keys: T-001, T-002...\n\n"
             if rnd.is_change else
@@ -226,9 +317,9 @@ async def phase_planning(project_id: str, wf_id: uuid.UUID) -> None:
             "parallel, so do not let parallel tasks create or edit the same files. Start with scaffolding "
             "tasks that later tasks depend on.\n"
             + scope +
-            f"{client_request(project, rnd.request)}\n\n<prd>\n{prd.content if prd else ''}\n</prd>\n\n"
-            f"<architecture>\n{arch.content if arch else ''}\n</architecture>\n\n"
-            f"<design_spec>\n{(design.content if design else '')[:30000]}\n</design_spec>")
+            f"{client_request(project, rnd.request)}\n\n<prd>\n{prd.content if prd else NOT_WRITTEN}\n</prd>\n\n"
+            f"<architecture>\n{arch.content if arch else NOT_WRITTEN}\n</architecture>\n\n"
+            f"<design_spec>\n{(design.content if design else NOT_WRITTEN)[:30000]}\n</design_spec>")
         outcome = await run_agent(project_id=project_id, role="tech_lead", purpose="plan", brief=brief,
                                   ctx=make_ctx(project_id, cfg, "tech_lead"), result_tool=results.PLAN,
                                   workflow_id=wf_id, tool_subset={"read_document", "list_dir", "read_file"})

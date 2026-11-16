@@ -76,7 +76,7 @@ export function WorkflowControls({ project, size = "md" }: { project: ProjectSum
       if (change) {
         await api.post(`/projects/${project.id}/changes`, { request: brief.trim() });
         setBlocked(null);
-        await mutate((key) => typeof key === "string" && key.startsWith("/"), undefined, { revalidate: true });
+        await mutate((key) => typeof key === "string" && key.startsWith("/"));
         return;
       }
       const action = blocked.action;
@@ -94,7 +94,7 @@ export function WorkflowControls({ project, size = "md" }: { project: ProjectSum
     setError(null);
     try {
       await api.post(`/projects/${project.id}/workflow/${action}`);
-      await mutate((key) => typeof key === "string" && key.startsWith("/"), undefined, { revalidate: true });
+      await mutate((key) => typeof key === "string" && key.startsWith("/"));
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -147,7 +147,7 @@ export function WorkflowControls({ project, size = "md" }: { project: ProjectSum
           <Modal open wide={askBrief} onOpenChange={(o) => { if (!o && !fixing) setBlocked(null); }}
             title={action === "change" ? "What should change?" : askBrief ? "What should the agents do?" : "One thing before the agents start"}
             description={action === "change"
-              ? "A new round of work on this project: the whole team plans, implements, reviews and tests this one change against the code as it is now."
+              ? "Just say what you want. The Tech Lead sizes it and brings in only the agents it needs: a small change goes straight to an engineer, a larger one gets requirements, design or a security review as required."
               : askBrief
                 ? `Nothing has started. The agents will work from exactly what you write here${readiness.brief.repository ? `, on the code from ${readiness.brief.repository}` : ""}.`
                 : "Nothing has started yet. Sort this out here and the workflow begins straight away."}>

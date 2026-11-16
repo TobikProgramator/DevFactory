@@ -221,6 +221,62 @@ async def test_full_autonomous_pipeline(scripted_provider):
         assert "def sub(a, b)" in calc and "return a + b" in calc
         tree = {e["path"] for e in (await runner.tree(spid))["entries"]}
         assert {"docs/PRD.md", "docs/changes/02/PRD.md", "tests/test_sub.py"} <= tree, "the product's own PRD is kept"
+
+        # ---- Round 3: the Tech Lead sizes the request as small and it goes straight to work:
+        # plan, implement, review, test. No documents, no security or delivery review.
+        fake_llm.state["change_documents"] = []
+        async with session_scope() as db:
+            runs_before = len((await db.execute(select(AgentRun).where(AgentRun.project_id == pid))).scalars().all())
+        await manager.start_change(spid, "Add a negation function to the calculator.", "auto")
+        wf3 = await _wait(finished, what="small change to finish")
+        assert wf3.status == "completed", f"{wf3.status}: {wf3.error or wf3.pause_reason}"
+        assert wf3.state["round"] == 3 and wf3.state["mode"] == "quick" and wf3.state["ready"] is True
+        assert "calc.py" in wf3.state["sizing"], "the Tech Lead's reason for the sizing is kept"
+        assert wf3.state["verification_passed"] is True and "security_done" not in wf3.state
+        assert fake_llm.state["change_documents"] == [], "no requirements, architecture or design documents"
+        brief = fake_llm.state["sizing_brief"]
+        assert "size = small" in brief and "<prd>" not in brief and "Do not create separate tasks for tests" in brief
+        async with session_scope() as db:
+            runs = (await db.execute(select(AgentRun).where(AgentRun.project_id == pid).order_by(AgentRun.created_at))).scalars().all()
+            tasks = {t.key: t for t in (await db.execute(select(Task).where(Task.project_id == pid))).scalars()}
+            arts = (await db.execute(select(Artifact).where(Artifact.project_id == pid))).scalars().all()
+            platform = (await db.execute(select(TestExecution).where(
+                TestExecution.project_id == pid, TestExecution.trigger == "platform").order_by(TestExecution.created_at))).scalars().all()
+            assert (await db.get(Project, pid)).status == "delivered"
+        # exactly three model-driven steps: sizing-and-plan, the implementation, and its review
+        assert [(r.agent_role, r.purpose) for r in runs[runs_before:]] == [
+            ("tech_lead", "plan"), ("backend_engineer", "implement"), ("tech_lead", "review")]
+        assert tasks["C3-T-001"].status == "done" and tasks["C3-T-001"].complexity == "S"
+        versions = {}
+        for a in arts:
+            versions[a.kind] = max(versions.get(a.kind, 0), a.version)
+        assert versions["prd"] == 2 and versions["architecture"] == 2 and versions["security_report"] == 2
+        assert versions["plan"] == 3 and versions["delivery_summary"] == 3
+        assert platform[-1].passed is True and platform[-1].total == 4
+        assert "def neg(a)" in (await runner.read_file(spid, "calc.py"))["content"]
+
+        # ---- Round 4: sized as large, and only the specialist it needs is brought in (the Architect).
+        # No Project Manager, no Designer, no Security Engineer.
+        fake_llm.state["change_documents"] = []
+        async with session_scope() as db:
+            runs_before = len((await db.execute(select(AgentRun).where(AgentRun.project_id == pid))).scalars().all())
+        await manager.start_change(spid, "Rework the calculator thoroughly so it is ready for new operations.", "auto")
+        wf4 = await _wait(finished, what="large change to finish")
+        assert wf4.status == "completed", f"{wf4.status}: {wf4.error or wf4.pause_reason}"
+        assert wf4.state["round"] == 4 and wf4.state["mode"] == "full" and wf4.state["team"] == ["software_architect"]
+        assert "security_done" not in wf4.state and wf4.state["verification_passed"] is True
+        assert len(fake_llm.state["change_documents"]) == 1, "only the architecture was written"
+        async with session_scope() as db:
+            runs = (await db.execute(select(AgentRun).where(AgentRun.project_id == pid).order_by(AgentRun.created_at))).scalars().all()
+            tasks = {t.key: t for t in (await db.execute(select(Task).where(Task.project_id == pid))).scalars()}
+            arts = (await db.execute(select(Artifact).where(Artifact.project_id == pid))).scalars().all()
+        roles = [r.agent_role for r in runs[runs_before:]]
+        assert set(roles) == {"tech_lead", "software_architect", "backend_engineer"}, roles
+        versions = {}
+        for a in arts:
+            versions[a.kind] = max(versions.get(a.kind, 0), a.version)
+        assert versions["prd"] == 2 and versions["design_spec"] == 2 and versions["security_report"] == 2
+        assert versions["architecture"] == 3 and tasks["C4-T-001"].status == "done"
     finally:
         await manager.shutdown()
         await runner.destroy_project(spid)

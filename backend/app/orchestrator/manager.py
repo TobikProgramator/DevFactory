@@ -91,7 +91,7 @@ async def start(project_id: str) -> WorkflowExecution:
 OPEN_TASK_STATES = ("pending", "ready", "in_progress", "in_review", "changes_requested")
 
 
-async def start_change(project_id: str, request: str) -> WorkflowExecution:
+async def start_change(project_id: str, request: str, mode: str = "full") -> WorkflowExecution:
     """Begin a new round of work on a project whose last round is finished: the whole team, on one change.
 
     Tasks an abandoned earlier round left unfinished are cancelled first, so the new round runs its own plan and
@@ -114,9 +114,9 @@ async def start_change(project_id: str, request: str) -> WorkflowExecution:
                          .values(status="cancelled", error="Superseded by a later change request."))
         number = max(int((w.state or {}).get("round") or 1) for w in rounds) + 1
         db.add(WorkflowExecution(project_id=pid, status="pending", phase="requirements",
-                                 state={"round": number, "request": request}))
-    await emit("change_requested", f"Change {number} requested: {request[:300]}", project_id=project_id,
-               payload={"round": number})
+                                 state={"round": number, "request": request, "mode": mode}))
+    await emit("change_requested", f"Change {number} requested ({mode}): {request[:300]}", project_id=project_id,
+               payload={"round": number, "mode": mode})
     return await start(project_id)
 
 

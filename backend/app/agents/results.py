@@ -129,6 +129,39 @@ PLAN = ResultTool(ToolSpec(
          ["prd_assessment", "architecture_assessment", "tasks"])),
     extra_check=lambda a: check_task_graph(a["tasks"]))
 
+# Specialists outside the build team. For a change, each is brought in only if the change needs them.
+CHANGE_SPECIALISTS = {
+    "project_manager": "writes the requirements, when the request is unclear or has many parts to pin down",
+    "software_architect": "designs the change, when it alters the data model, an API contract or the structure",
+    "ui_ux_designer": "specifies the interface, when the change adds or reshapes screens or interactions",
+    "security_engineer": "reviews the result, when the change touches authentication, permissions, secrets, "
+                         "user input handling or other security-sensitive code",
+}
+
+
+def _check_change_plan(a: dict[str, Any]) -> str | None:
+    if a["size"] == "large":
+        return None
+    if not a.get("tasks"):
+        return "a small change needs its tasks: plan it now"
+    return check_task_graph(a["tasks"])
+
+
+CHANGE_PLAN = ResultTool(ToolSpec(
+    "submit_change_plan",
+    "Submit your decision on how big this change is and, if it is small, the plan for it.",
+    _obj({"size": {"type": "string", "enum": ["small", "large"],
+                   "description": "small: you can plan it now. large: it needs the full process first."},
+          "reason": {"type": "string", "minLength": 15, "description": "Why, in a sentence or two."},
+          "specialists": {"type": "array", "uniqueItems": True,
+                          "items": {"type": "string", "enum": list(CHANGE_SPECIALISTS)},
+                          "description": "When size is large: only the specialists this change really needs "
+                                         "before it can be planned or delivered. May be empty."},
+          "tasks": {"type": "array", "items": TASK_ITEM,
+                    "description": "Required when size is small. Omit when size is large."}},
+         ["size", "reason"])),
+    extra_check=_check_change_plan)
+
 COMPLETE_TASK = ResultTool(ToolSpec(
     "complete_task", "Report the outcome of your task. Call once when the work is finished or you are blocked.",
     _obj({"status": {"type": "string", "enum": ["done", "blocked"]},

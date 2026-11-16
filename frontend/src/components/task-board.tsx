@@ -97,7 +97,7 @@ export function TaskDetail({ taskId, onClose }: { taskId: string | null; onClose
     try {
       await api.post(`/tasks/${t.id}/retry`);
       setNote("Task re-queued. It runs when the project's workflow is resumed.");
-      await mutate((k) => typeof k === "string" && k.startsWith("/tasks"), undefined, { revalidate: true });
+      await mutate((k) => typeof k === "string" && k.startsWith("/tasks"));
     } catch (e) {
       setNote(errorMessage(e));
     } finally {

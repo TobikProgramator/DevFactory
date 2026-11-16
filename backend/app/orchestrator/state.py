@@ -103,10 +103,31 @@ class Round:
     number: int = 1
     request: str | None = None
     since: datetime | None = None
+    # auto: not sized yet (the Tech Lead decides at the start of the round) | quick | full
+    mode: str = "full"
+    # The specialists the Tech Lead asked for when sizing the change. None means everyone (no sizing was done).
+    team: frozenset[str] | None = None
 
     @property
     def is_change(self) -> bool:
         return self.number > 1
+
+    @property
+    def quick(self) -> bool:
+        """A quick change skips everything a small change does not need: the requirements, architecture and
+        design documents, the security review and the Tech Lead's delivery review. It keeps what protects the
+        code: a plan, implementation on a branch, review before merging, and the platform's own test run."""
+        return self.is_change and self.mode == "quick"
+
+    def __post_init__(self) -> None:
+        if not self.is_change:
+            self.mode, self.team = "full", None  # the first build always runs the whole process
+
+    def needs(self, role: str) -> bool:
+        """Whether this round involves a specialist. Work is delegated only to the agents a change needs."""
+        if self.quick:
+            return False
+        return self.team is None or role in self.team
 
     @property
     def prefix(self) -> str:
@@ -125,7 +146,11 @@ async def round_of(workflow_id: uuid.UUID) -> Round:
         number = int(state.get("round") or 1)
         if number <= 1:
             return Round()
-        return Round(number=number, request=str(state.get("request") or ""), since=wf.created_at)
+        mode = state.get("mode")
+        team = state.get("team")
+        return Round(number=number, request=str(state.get("request") or ""), since=wf.created_at,
+                     mode=mode if mode in ("auto", "quick") else "full",
+                     team=frozenset(team) if isinstance(team, list) else None)
 
 
 async def save_artifact(project_id: str, kind: str, title: str, content: str, role: str | None,

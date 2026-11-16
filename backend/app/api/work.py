@@ -1,5 +1,6 @@
 """Workflow control, task board and agent workforce endpoints."""
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -48,6 +49,10 @@ async def workflow_ready(project: Project = Depends(get_project), db: AsyncSessi
 class ChangeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request: str = Field(min_length=10, max_length=20_000)
+    # auto: the Tech Lead sizes the request and picks the process (small: plan, implement, review, test; large:
+    # also requirements, architecture and design documents, a security review and a delivery review).
+    # full: skip the sizing and always run the whole process.
+    mode: Literal["auto", "full"] = "auto"
 
 
 @router.post("/projects/{project_id}/changes", status_code=201)
@@ -65,7 +70,7 @@ async def request_change(body: ChangeIn, request: Request, project: Project = De
     await audit(db, request, "workflow.change_request", "project", str(project.id), {"length": len(text)})
     await db.commit()
     try:
-        wf = await manager.start_change(str(project.id), text)
+        wf = await manager.start_change(str(project.id), text, body.mode)
     except manager.WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     return {"status": "running", "workflow_id": str(wf.id), "phase": wf.phase, "round": (wf.state or {}).get("round")}
@@ -76,7 +81,7 @@ async def list_rounds(project: Project = Depends(get_project), db: AsyncSession 
     """Every round of work on the project, newest first: the first build, then each change request."""
     rows = (await db.execute(select(WorkflowExecution).where(WorkflowExecution.project_id == project.id)
                              .order_by(WorkflowExecution.created_at.desc()))).scalars().all()
-    return [{"id": str(w.id), "round": int((w.state or {}).get("round") or 1),
+    return [{"id": str(w.id), "round": int((w.state or {}).get("round") or 1), "mode": (w.state or {}).get("mode") or "full", "sizing": (w.state or {}).get("sizing"), "team": (w.state or {}).get("team"),
              "request": (w.state or {}).get("request") or None, "status": w.status, "phase": w.phase,
              "ready": (w.state or {}).get("ready"), "started_at": w.created_at.isoformat(),
              "finished_at": w.finished_at.isoformat() if w.finished_at else None} for w in rows]

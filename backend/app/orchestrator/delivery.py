@@ -96,13 +96,25 @@ async def phase_delivery(project_id: str, wf_id: uuid.UUID) -> None:
         "You may start the app (start_server) and probe it with browser_check. Set ready=true only if "
         "verification passed and you found no blocking gap; otherwise set ready=false and list every known "
         "issue honestly. `summary` is the client-facing delivery summary in Markdown.")
-    outcome = await run_agent(project_id=project_id, role="tech_lead", purpose="delivery", brief=brief,
-                              ctx=make_ctx(project_id, cfg, "tech_lead"), result_tool=results.DELIVERY,
-                              workflow_id=wf_id)
-    raise_for_outcome(outcome, "delivery review")
-    if not outcome.ok or not outcome.result:
-        raise WorkflowFailure(f"Tech Lead could not complete the delivery review: {outcome.error}")
-    d = outcome.result
+    if rnd.quick:
+        # No delivery review for a quick change: the facts decide. Every task was reviewed before it was merged,
+        # and the platform has just run the tests on main.
+        mine = [t for t in tasks if t.key.startswith(rnd.prefix)]
+        unfinished = [t for t in mine if t.status != "done"]
+        d = {"ready": verified and not unfinished,
+             "summary": "A quick change, made without requirements or design documents.\n\n"
+                        + "\n".join(f"- {t.key} {t.title}: {t.status}" for t in mine),
+             "run_instructions": "Unchanged by this change; see the README.",
+             "known_issues": [f"{t.key} {t.title} is {t.status}" + (f": {t.error[:200]}" if t.error else "")
+                              for t in unfinished]}
+    else:
+        outcome = await run_agent(project_id=project_id, role="tech_lead", purpose="delivery", brief=brief,
+                                  ctx=make_ctx(project_id, cfg, "tech_lead"), result_tool=results.DELIVERY,
+                                  workflow_id=wf_id)
+        raise_for_outcome(outcome, "delivery review")
+        if not outcome.ok or not outcome.result:
+            raise WorkflowFailure(f"Tech Lead could not complete the delivery review: {outcome.error}")
+        d = outcome.result
     ready = bool(d["ready"]) and verified  # the platform's own check is authoritative over the model's opinion
     issues = list(d.get("known_issues") or [])
     if d["ready"] and not verified:

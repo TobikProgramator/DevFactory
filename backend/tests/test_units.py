@@ -200,3 +200,35 @@ async def test_openai_uses_the_responses_api_with_tools_and_drops_rejected_param
     assert resp.native["kind"] == "openai_responses" and resp.native["output"][0]["type"] == "reasoning"
     await provider._complete(req)
     assert "temperature" not in calls[2]
+
+
+def test_reasoning_effort_scales_with_task_complexity_and_with_each_retry():
+    from app.orchestrator.tasks import effort_for
+
+    assert [effort_for(c) for c in ("S", "M", "L")] == ["low", "medium", "high"]
+    assert effort_for("S", attempt=2) == "medium" and effort_for("S", attempt=3) == "high"
+    assert effort_for("L", attempt=5) == "high"  # capped at a level every model accepts
+    assert effort_for(None) == "medium" and effort_for("weird") == "medium"
+
+
+def test_change_plan_needs_tasks_only_when_the_change_is_small():
+    from app.agents.results import CHANGE_PLAN
+
+    assert CHANGE_PLAN.validate({"size": "large", "reason": "Needs written requirements first."}) is None
+    assert CHANGE_PLAN.validate({"size": "small", "reason": "One line in the stylesheet."}) is not None
+    task = {"key": "T-001", "title": "Make the background red", "description": "Change the body background colour to red.",
+            "agent_role": "frontend_engineer", "acceptance_criteria": ["The page background is red"], "complexity": "S"}
+    assert CHANGE_PLAN.validate({"size": "small", "reason": "One line in the stylesheet.", "tasks": [task]}) is None
+
+
+def test_a_round_involves_only_the_specialists_it_needs():
+    from app.orchestrator.state import Round
+
+    first = Round()
+    assert all(first.needs(r) for r in ("project_manager", "software_architect", "ui_ux_designer", "security_engineer"))
+    unsized = Round(number=2, request="x")  # asked for the full process explicitly
+    assert unsized.needs("ui_ux_designer") and unsized.needs("security_engineer")
+    quick = Round(number=2, request="x", mode="quick", team=frozenset())
+    assert not any(quick.needs(r) for r in ("project_manager", "software_architect", "ui_ux_designer", "security_engineer"))
+    partial = Round(number=2, request="x", mode="full", team=frozenset({"software_architect"}))
+    assert partial.needs("software_architect") and not partial.needs("project_manager") and not partial.needs("security_engineer")

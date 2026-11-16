@@ -19,6 +19,14 @@ function socketUrl(): string {
  * One WebSocket for the whole app. Every event is real backend activity; on arrival we keep it for the
  * feeds and revalidate SWR caches (throttled) so every view reflects the new state.
  */
+const STATIC_PREFIXES = ["/auth", "/me", "/settings", "/usage/pricing", "/providers"];
+
+function refreshable(key: string, withGithub: boolean): boolean {
+  if (STATIC_PREFIXES.some((p) => key.startsWith(p))) return false;
+  if (key.includes("/github")) return withGithub;
+  return true;
+}
+
 export function LiveProvider({ children }: { children: React.ReactNode }) {
   const { mutate } = useSWRConfig();
   const [state, setState] = React.useState<LiveState>({ connected: false, events: [] });
@@ -31,12 +39,26 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     let ping: ReturnType<typeof setInterval> | undefined;
     let attempt = 0;
 
-    const revalidate = () => {
+    let github = false;
+
+    /**
+     * Refetch what a live event may have changed, in the background.
+     *
+     * The data on screen stays where it is until the fresh copy arrives: the one-argument form of mutate only
+     * revalidates. (Passing `undefined` as data would empty every cache entry first, so each event would blank
+     * the page to its loading state and replay its entrance animation.) Events arrive in bursts while agents
+     * work, so refreshes are grouped into at most one per interval, and data that agent work cannot change
+     * (the account, settings, model lists, and GitHub unless the event came from GitHub) is left alone.
+     */
+    const revalidate = (event?: EventItem) => {
+      if (event?.type?.startsWith("github_")) github = true;
       if (pending) return;
       pending = setTimeout(() => {
         pending = undefined;
-        void mutate((key) => typeof key === "string" && !key.startsWith("/auth"), undefined, { revalidate: true });
-      }, 700);
+        const withGithub = github;
+        github = false;
+        void mutate((key) => typeof key === "string" && refreshable(key, withGithub));
+      }, 1200);
     };
 
     const connect = () => {
@@ -55,7 +77,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
           if (event.type !== "agent_activity") {
             setState((s) => ({ ...s, events: [event, ...s.events].slice(0, 300) }));
           }
-          revalidate();
+          revalidate(event);
         } catch { /* ignore malformed frames */ }
       };
       ws.onclose = (ev) => {

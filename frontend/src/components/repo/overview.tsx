@@ -19,7 +19,19 @@ import { RoleBadge, RoleIcon } from "../role-icon";
 import { Empty, Loading, Meter, Status } from "../ui/primitives";
 
 /** The repository home: README and activity on the left, an "About" column on the right, as on GitHub. */
-type Round = { id: string; round: number; request: string | null; status: string; phase: string; ready: boolean | null; started_at: string; finished_at: string | null };
+type Round = {
+  id: string; round: number; request: string | null; status: string; phase: string; ready: boolean | null; started_at: string;
+  finished_at: string | null; mode: string; sizing: string | null; team: string[] | null;
+};
+
+/** Who the Tech Lead involved in a change, in words. */
+function involved(r: Round): string | null {
+  if (r.round === 1) return null;
+  if (r.mode === "auto") return "Being sized by the Tech Lead";
+  if (r.mode === "quick") return "Small change: Tech Lead and engineers only";
+  if (!r.team) return "Whole team";
+  return r.team.length ? `Larger change: plus ${r.team.map((x) => roleName(x)).join(", ")}` : "Larger change: Tech Lead and engineers only";
+}
 
 /** Every round of work on the project: the first build, then each change request, newest first. */
 function Rounds({ projectId }: { projectId: string }) {
@@ -43,6 +55,8 @@ function Rounds({ projectId }: { projectId: string }) {
                 <span className={open === r.id ? "whitespace-pre-wrap" : "line-clamp-2"}>{r.request}</span>
               </button>
             )}
+            {involved(r) && <p className="mt-1 text-xs text-ink/80">{involved(r)}</p>}
+            {open === r.id && r.sizing && <p className="mt-1 text-xs text-muted">Tech Lead: {r.sizing}</p>}
             {r.round > 1 && r.status !== "pending" && (
               <p className="mt-1 font-mono text-2xs text-faint">docs/changes/{String(r.round).padStart(2, "0")}/ · tasks C{r.round}-…</p>
             )}

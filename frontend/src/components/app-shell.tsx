@@ -14,7 +14,7 @@ import { cn } from "@/lib/cn";
 import { purposeLabel, roleName } from "@/lib/format";
 import { LiveProvider, useLive } from "@/lib/live";
 import { NAV, SETTINGS_NAV, type NavItem } from "@/lib/nav";
-import { type Me, formatKey, useApplyPrefs, useResolvedTheme } from "@/lib/prefs";
+import { DEFAULT_PREFS, type Me, formatKey, useApplyPrefs, useResolvedTheme } from "@/lib/prefs";
 import { HUE_TEXT, ROLE_ORDER, hueVar, roleHue } from "@/lib/roles";
 import { LIVE, tone } from "@/lib/status";
 import type { AgentInfo, ProjectSummary, SystemStatus } from "@/lib/types";
@@ -110,7 +110,7 @@ function SignedIn({ user, children }: { user: AvatarUser; children: React.ReactN
           <Sidebar collapsed={collapsed} drawerOpen={drawer} onCloseDrawer={() => setDrawer(false)} />
           <main className="app-main canvas-grid min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-6 py-5 max-md:px-4 max-md:py-4">
             {/* Re-mounts the page when the route or how dates and charts render changes. */}
-            <div key={`${pathname}|${me ? formatKey(me.preferences) : ""}|${theme}`} className="page-enter mx-auto max-w-[1440px]">
+            <div key={`${pathname}|${formatKey(me?.preferences ?? DEFAULT_PREFS)}|${theme}`} className="page-enter mx-auto max-w-[1440px]">
               <React.Suspense fallback={<Loading />}>{children}</React.Suspense>
             </div>
           </main>
