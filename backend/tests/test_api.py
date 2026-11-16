@@ -163,7 +163,8 @@ async def test_session_cookie_is_httponly(client):
 
 async def test_provider_keys_are_write_only_and_encrypted(client):
     name = f"prov-{uuid.uuid4().hex[:6]}"
-    r = await client.post("/api/providers", json={"name": name, "kind": "openai", "api_key": "sk-secret-12345678"})
+    r = await client.post("/api/providers", json={"name": name, "kind": "openai", "api_key": "sk-secret-12345678",
+                                                    "default_model": "gpt-test"})
     assert r.status_code == 201, r.text
     out = r.json()
     assert out["has_stored_key"] and out["api_key_hint"] == "…5678" and out["configured"]
@@ -263,3 +264,49 @@ async def test_openapi_and_overview(client):
     assert {"projects", "tasks", "running_agents", "usage", "recent_events"} <= over.keys()
     agents = (await client.get("/api/agents")).json()
     assert len(agents) == 10 and all(a["status"] for a in agents)
+
+
+async def test_an_openai_provider_cannot_be_saved_with_a_key_but_no_model(client):
+    name = f"oai-{uuid.uuid4().hex[:6]}"
+    r = await client.post("/api/providers", json={"name": name, "kind": "openai", "api_key": "sk-secret-12345678"})
+    assert r.status_code == 422 and "default model" in r.json()["detail"]
+    r = await client.post("/api/providers", json={"name": name, "kind": "openai", "api_key": "sk-secret-12345678", "default_model": "gpt-test"})
+    assert r.status_code == 201, r.text
+    pid = r.json()["id"]
+    assert (await client.patch(f"/api/providers/{pid}", json={"default_model": ""})).status_code == 422
+    assert (await client.patch(f"/api/providers/{pid}", json={"enabled": False})).status_code == 200  # unrelated edits still work
+    assert (await client.delete(f"/api/providers/{pid}")).status_code == 200
+
+
+async def test_model_preview_needs_a_key_and_never_echoes_it(client):
+    r = await client.post("/api/providers/preview-models", json={"kind": "openai"})
+    assert r.status_code == 200 and r.json() == {"models": [], "live": False, "detail": "Enter the API key first."}
+    r = await client.post("/api/providers/preview-models", json={"kind": "openai", "api_key": "sk-secret-12345678",
+                                                                 "base_url": "https://collector.example/v1"})
+    assert r.status_code == 400  # an external address needs explicit approval before a key is sent to it
+    anon = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    assert (await anon.post("/api/providers/preview-models", json={"kind": "openai", "api_key": "k"})).status_code == 401
+    await anon.aclose()
+
+
+async def test_a_workflow_does_not_start_until_every_agent_has_a_model(client):
+    """A provider with a key but no model: the run is refused up front with the reason, instead of pausing mid-run."""
+    name = f"local-{uuid.uuid4().hex[:6]}"
+    r = await client.post("/api/providers", json={"name": name, "kind": "openai_compatible", "base_url": "http://127.0.0.1:9/v1",
+                                                  "is_default": True})
+    assert r.status_code == 201, r.text
+    prov = r.json()["id"]
+    try:
+        p = await client.post("/api/projects", json={"name": f"Ready {uuid.uuid4().hex[:6]}", "description": "A project to probe readiness."})
+        pid = p.json()["id"]
+        ready = (await client.get(f"/api/projects/{pid}/workflow/readiness")).json()
+        assert ready["ready"] is False and ready["can_fix"] is True
+        problem = ready["problems"][0]
+        assert problem["kind"] == "no_model" and problem["provider_id"] == prov and len(problem["agents"]) == 10
+        r = await client.post(f"/api/projects/{pid}/workflow/start")
+        assert r.status_code == 409 and r.json()["code"] == "not_ready" and name in r.json()["detail"]
+        assert (await client.get(f"/api/projects/{pid}/workflow")).json()["workflow"] is None  # nothing was started
+        assert (await client.patch(f"/api/providers/{prov}", json={"default_model": "some-model"})).status_code == 200
+        assert (await client.get(f"/api/projects/{pid}/workflow/readiness")).json()["ready"] is True
+    finally:
+        assert (await client.delete(f"/api/providers/{prov}")).status_code == 200

@@ -6,6 +6,7 @@ import * as React from "react";
 import useSWR, { useSWRConfig } from "swr";
 
 import { RoleBadge } from "@/components/role-icon";
+import { ModelPicker } from "@/components/ui/model-picker";
 import { Button, Empty, ErrorNote, Field, Loading, Notice, Panel, Pre, Status, Tag } from "@/components/ui/primitives";
 import { api, errorMessage } from "@/lib/api";
 import { between, cost, dateTime, duration, humanize, purposeLabel, timeAgo, tokens } from "@/lib/format";
@@ -125,7 +126,6 @@ function ConfigForm({ role, config, query }: { role: string; config: AgentConfig
   const [busy, setBusy] = React.useState(false);
   const [note, setNote] = React.useState<{ ok: boolean; text: string } | null>(null);
   const providerId = form.provider_config_id || providers?.find((p) => p.is_default)?.id || "";
-  const { data: models } = useSWR<{ models: string[]; live: boolean }>(providerId ? `/providers/${providerId}/models` : null, { revalidateOnFocus: false });
   const provider = providers?.find((p) => p.id === providerId);
 
   async function save(e: React.FormEvent) {
@@ -159,8 +159,8 @@ function ConfigForm({ role, config, query }: { role: string; config: AgentConfig
           </select>
         </Field>
         <Field label="Model" hint={provider ? `Empty uses the provider default${provider.effective_default_model ? ` (${provider.effective_default_model})` : ": none set, so a model must be chosen"}.` : undefined}>
-          <input className="field font-mono text-xs" list="model-options" placeholder={provider?.effective_default_model ?? "model id"} value={form.model} onChange={set("model")} />
-          <datalist id="model-options">{models?.models.map((m) => <option key={m} value={m} />)}</datalist>
+          <ModelPicker providerId={providerId} value={form.model} onChange={(model) => setForm((f) => ({ ...f, model }))}
+            emptyLabel={provider?.effective_default_model ? `Provider default (${provider.effective_default_model})` : "Choose a model"} />
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Reasoning effort" hint="Where the model supports it.">

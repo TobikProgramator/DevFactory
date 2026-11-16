@@ -361,7 +361,7 @@ function LocalCard({ base, data, ask, onChange }: { base: string; data: ProjectG
 
 type ProjectLite = { status: string; is_running: boolean; tasks: { total: number; done: number } };
 const WORK_TEXT: Record<string, string> = {
-  draft: "Not started. Describe the change in the project's description, then press Start building at the top of this page.",
+  draft: "Not started. Press Start building at the top of this page: you are asked what the agents should do before anything runs.",
   running: "Agents are working, each task on its own branch and sandbox.",
   paused: "Paused. Resume the workflow at the top of this page.", interrupted: "Interrupted. Resume the workflow at the top of this page.",
   delivered: "Finished and merged into local main.", failed: "The workflow failed. See the Actions tab.", cancelled: "Cancelled.",

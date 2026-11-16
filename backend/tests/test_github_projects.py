@@ -173,3 +173,38 @@ async def test_update_main_is_refused_while_agents_work(user, runner, imported, 
     sha = "a" * 40
     r = await user.post(f"/api/projects/{pid}/github/update-main", json={"sha": sha, "confirm": f"update local main to octo/app@{sha[:12]}"})
     assert r.status_code == 409 and "Agents are working" in r.json()["detail"]
+
+
+async def test_an_imported_project_cannot_start_without_a_brief_and_asks_before_the_first_start(user, runner, fake, monkeypatch):
+    """Imported with no task: the description is empty, starting is refused, and the placeholder older imports
+    were given counts as no brief too. With a brief, the first start still asks for confirmation."""
+    from app.api import work as work_api
+    from app.services import readiness
+
+    async def providers_ok(db, project_id, _real=readiness.workflow_readiness):
+        r = await _real(db, project_id)  # ignore model/provider problems: this test is about the brief
+        problems = [p for p in r["problems"] if p["kind"] == "no_brief"]
+        return {**r, "problems": problems, "ready": not problems}
+    monkeypatch.setattr(work_api, "workflow_readiness", providers_ok)
+
+    r = await user.post("/api/github/import", json={"owner": "octo", "name": "app", "project_name": f"No brief {uuid.uuid4().hex[:6]}",
+                                                    "confirm": "import octo/app as a new project"})
+    pid = r.json()["id"]
+    async with session_scope() as db:
+        assert (await db.get(Project, uuid.UUID(pid))).description == ""
+    state = (await user.get(f"/api/projects/{pid}/workflow/readiness")).json()
+    assert state["ready"] is False and state["problems"][0]["kind"] == "no_brief"
+    assert state["brief"] == {"text": "", "missing": True, "editable": True, "confirm": True, "repository": "octo/app"}
+    r = await user.post(f"/api/projects/{pid}/workflow/start")
+    assert r.status_code == 409 and r.json()["code"] == "not_ready" and "no brief" in r.json()["detail"]
+    assert (await user.get(f"/api/projects/{pid}/workflow")).json()["workflow"] is None
+
+    placeholder = "Imported from the GitHub repository octo/app. Describe the change you want before starting the workflow."
+    assert readiness.brief_missing(placeholder) and readiness.brief_missing("  fix it ") and not readiness.brief_missing("Add a pause button to the game.")
+    assert (await user.put(f"/api/projects/{pid}/brief", json={"description": placeholder})).status_code == 422
+    assert (await user.put(f"/api/projects/{pid}/brief", json={"description": "short"})).status_code == 422
+    r = await user.put(f"/api/projects/{pid}/brief", json={"description": "Add a pause button to the game, with a test."})
+    assert r.status_code == 200
+    state = (await user.get(f"/api/projects/{pid}/workflow/readiness")).json()
+    assert state["ready"] is True and state["brief"]["text"].startswith("Add a pause button")
+    assert state["brief"]["confirm"] is True  # a repository project still asks before its first start

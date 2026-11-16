@@ -11,6 +11,7 @@ import {
 
 import { useConfirm } from "@/components/repo/github-shared";
 import { Avatar, displayName } from "@/components/ui/avatar";
+import { ModelPicker, type ModelList } from "@/components/ui/model-picker";
 import { Button, Empty, ErrorNote, Field, Loading, Modal, Notice, Panel, Status, Tag } from "@/components/ui/primitives";
 import { cn } from "@/lib/cn";
 import { useQueryParam } from "@/lib/url";
@@ -458,7 +459,6 @@ function AiModels({ admin }: { admin: boolean }) {
 function DefaultModel({ admin }: { admin: boolean }) {
   const { data: providers, mutate } = useSWR<Provider[]>("/providers");
   const current = providers?.find((p) => p.is_default) ?? null;
-  const { data: models } = useSWR<{ models: string[]; live: boolean }>(current ? `/providers/${current.id}/models` : null);
   const [model, setModel] = React.useState<string | null>(null);
   const [state, setState] = React.useState<SaveState>({ status: "idle" });
   React.useEffect(() => setModel(null), [current?.id]);
@@ -484,14 +484,16 @@ function DefaultModel({ admin }: { admin: boolean }) {
       </Field>
       {current && (
         <form onSubmit={(e) => { e.preventDefault(); void run(() => api.patch(`/providers/${current.id}`, { default_model: value.trim() || null })); setModel(null); }}>
-          <Field label={`Default model for ${current.name}`} hint={`Empty uses ${current.effective_default_model ?? "the provider's own default"}.${models?.live ? " Suggestions come from the provider." : ""}`}>
-            <div className="flex gap-2">
-              <input className="field font-mono text-xs" list="default-model-options" value={value} disabled={!admin}
-                placeholder={current.effective_default_model ?? ""} onChange={(e) => setModel(e.target.value)} />
-              <datalist id="default-model-options">{models?.models.map((m) => <option key={m} value={m} />)}</datalist>
+          <Field label={`Default model for ${current.name}`} hint="Used by every agent that does not choose its own model. The list comes from the provider.">
+            <div className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">
+                <ModelPicker providerId={current.id} value={value} disabled={!admin} onChange={setModel} suggest={admin}
+                  emptyLabel={current.kind === "anthropic" ? "Built-in default (claude-opus-5-5)" : "None: each agent must choose a model"} />
+              </div>
               {admin && <Button type="submit" variant="primary" disabled={model === null || value === (current.default_model ?? "")}>Save</Button>}
             </div>
           </Field>
+          {!current.effective_default_model && !value && <p className="mt-1.5 text-xs text-amber">No default model is set, so agents without their own model cannot run. Choose one and press Save.</p>}
         </form>
       )}
       <SaveStatus state={state} />
@@ -871,9 +873,30 @@ function ProviderForm({ provider, onClose, onSaved }: { provider: Provider | nul
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setForm((f) => ({ ...f, [k]: e.target.type === "checkbox" ? (e.target as HTMLInputElement).checked : e.target.type === "number" ? Number(e.target.value) : e.target.value }));
   const urlChanged = (form.base_url || "") !== (provider?.base_url ?? "");
+  // The model list comes from the saved provider, or from a preview when the key or address is new.
+  const [preview, setPreview] = React.useState<ModelList | null>(null);
+  const [loadingModels, setLoadingModels] = React.useState(false);
+  const usesSaved = !!provider && !form.api_key && !urlChanged && provider.configured;
+  const canPreview = form.kind === "openai_compatible" ? !!form.base_url : !!form.api_key || (!!provider?.configured && !usesSaved);
+  const setModel = React.useCallback((default_model: string) => setForm((f) => ({ ...f, default_model })), []);
+  const needsModel = form.kind === "openai" && !form.default_model.trim() && (!!form.api_key || !!provider?.configured);
+
+  async function loadModels() {
+    if (!canPreview || loadingModels) return;
+    setLoadingModels(true);
+    try {
+      setPreview(await api.post<ModelList>("/providers/preview-models", { kind: form.kind, api_key: form.api_key || null,
+        base_url: form.base_url || null, confirm_external: form.confirm_external }));
+    } catch (err) {
+      setPreview({ models: [], live: false, detail: errorMessage(err) });
+    } finally {
+      setLoadingModels(false);
+    }
+  }
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
+    if (needsModel) { setError("Choose a default model. OpenAI has no built-in default, and without one the agents cannot run."); return; }
     setBusy(true);
     setError(null);
     const body: Record<string, unknown> = {
@@ -904,7 +927,8 @@ function ProviderForm({ provider, onClose, onSaved }: { provider: Provider | nul
           </Field>
         </div>
         <Field label="API key" hint={provider?.has_stored_key ? `A key is stored (${provider.api_key_hint}). Leave empty to keep it.` : "Encrypted before it is stored. It is never shown again."}>
-          <input className="field font-mono" type="password" autoComplete="off" placeholder={form.kind === "openai_compatible" ? "Optional for local servers" : "sk-…"} value={form.api_key} onChange={set("api_key")} />
+          <input className="field font-mono" type="password" autoComplete="off" placeholder={form.kind === "openai_compatible" ? "Optional for local servers" : "sk-…"} value={form.api_key}
+            onChange={(e) => { setPreview(null); set("api_key")(e); }} onBlur={() => { if (form.api_key.length >= 20) void loadModels(); }} />
         </Field>
         {provider?.has_stored_key && (
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.clear_api_key} onChange={set("clear_api_key")} /> Remove the stored key</label>
@@ -918,10 +942,20 @@ function ProviderForm({ provider, onClose, onSaved }: { provider: Provider | nul
             I approve sending prompts, project content and this provider&apos;s credentials to this address.
           </label>
         )}
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="Default model" hint={form.kind === "anthropic" ? "Empty uses claude-opus-5-5." : "Required unless every agent names a model."}>
-            <input className="field font-mono text-xs" value={form.default_model} onChange={set("default_model")} />
-          </Field>
+        <Field label="Default model" hint={form.kind === "anthropic" ? "Used by every agent that does not choose its own. Empty uses claude-opus-5-5."
+          : form.kind === "openai" ? "Required. Used by every agent that does not choose its own; it sets what each call costs." : "Used by every agent that does not choose its own."}>
+          {usesSaved || preview || loadingModels ? (
+            <ModelPicker providerId={usesSaved ? provider?.id : null} source={usesSaved ? undefined : preview} loading={loadingModels} suggest
+              value={form.default_model} onChange={setModel} emptyLabel={form.kind === "anthropic" ? "Built-in default (claude-opus-5-5)" : "Choose a model"} />
+          ) : (
+            <div className="flex gap-2">
+              <input className="field font-mono text-xs" placeholder={canPreview ? "Load the list, or type a model id" : form.kind === "openai_compatible" ? "Enter the base URL to list models" : "Enter the API key to list models"}
+                value={form.default_model} onChange={set("default_model")} />
+              <Button type="button" disabled={!canPreview} onClick={() => void loadModels()}>List models</Button>
+            </div>
+          )}
+        </Field>
+        <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Request timeout (s)"><input className="field" type="number" min={10} max={3600} value={form.timeout_seconds} onChange={set("timeout_seconds")} /></Field>
           <Field label="Retries on transient errors" hint="Exponential backoff; honours retry-after."><input className="field" type="number" min={0} max={10} value={form.max_retries} onChange={set("max_retries")} /></Field>
         </div>

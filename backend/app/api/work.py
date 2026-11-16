@@ -2,6 +2,8 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +16,7 @@ from ..orchestrator import manager
 from ..schemas import (AgentConfigIn, AgentConfigOut, AgentMessageOut, AgentRunOut, CheckpointOut, MergeReviewOut,
                        TaskOut, ToolExecutionOut, WorkflowOut)
 from ..services.budget import effective_agent_config
+from ..services.readiness import brief_missing, brief_state, describe, workflow_readiness
 from .deps import audit, current_user, get_project
 
 router = APIRouter(tags=["work"])
@@ -35,10 +38,45 @@ async def get_workflow(project: Project = Depends(get_project), db: AsyncSession
             "is_running": manager.is_running(str(project.id))}
 
 
+@router.get("/projects/{project_id}/workflow/readiness")
+async def workflow_ready(project: Project = Depends(get_project), db: AsyncSession = Depends(get_db),
+                         user: User = Depends(current_user)) -> dict:
+    """Whether every agent has a usable provider and model. `can_fix` says whether the caller may set them."""
+    return {**await workflow_readiness(db, project.id), "can_fix": user.is_admin}
+
+
+class BriefIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    description: str = Field(min_length=10, max_length=20_000)
+
+
+@router.put("/projects/{project_id}/brief")
+async def set_brief(body: BriefIn, request: Request, project: Project = Depends(get_project),
+                    db: AsyncSession = Depends(get_db)) -> dict:
+    """Say what the agents should do. Possible until the requirements document has been written from it."""
+    text = body.description.strip()
+    if brief_missing(text):
+        raise HTTPException(422, "Describe what the agents should do, in at least a sentence.")
+    if not (await brief_state(db, project))["editable"]:
+        raise HTTPException(409, "The agents have already written the requirements from the brief, so it can no longer be changed.")
+    if manager.is_running(str(project.id)):
+        raise HTTPException(409, "Pause the workflow before changing the brief.")
+    project.description = text
+    await audit(db, request, "project.brief_update", "project", str(project.id), {"length": len(text)})
+    return {"description": text}
+
+
 @router.post("/projects/{project_id}/workflow/{action}")
 async def control_workflow(action: str, request: Request, project: Project = Depends(get_project),
-                           db: AsyncSession = Depends(get_db)) -> dict:
+                           db: AsyncSession = Depends(get_db)):
     pid = str(project.id)
+    if action in ("start", "resume"):
+        # Refuse to start a run that would pause on its first model call. The interface checks first and offers
+        # the fix; this is the same rule for every other caller.
+        ready = await workflow_readiness(db, project.id)
+        if not ready["ready"]:
+            return JSONResponse({"detail": "The agents cannot run yet. " + describe(ready), "code": "not_ready",
+                                 "problems": ready["problems"]}, status_code=409)
     await audit(db, request, f"workflow.{action}", "project", pid)
     await db.commit()
     if action in ("start", "resume"):

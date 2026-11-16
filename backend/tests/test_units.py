@@ -130,3 +130,73 @@ def test_openai_message_conversion():
     assert [m["role"] for m in out] == ["system", "user", "assistant", "tool", "tool", "user"]
     assert out[2]["tool_calls"][0]["function"] == {"name": "read_file", "arguments": '{"path": "a"}'}
     assert out[4]["content"].startswith("ERROR:")
+
+
+def test_an_empty_base_url_in_the_environment_does_not_replace_the_real_endpoint(monkeypatch):
+    """Compose passes unset variables as empty strings. The SDKs would use that empty value as the address."""
+    monkeypatch.setenv("OPENAI_BASE_URL", "")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "")
+    kwargs = dict(api_key="k", base_url=None, timeout=10.0, max_retries=0)
+    assert str(OpenAIProvider("OpenAI", **kwargs)._sdk().base_url) == "https://api.openai.com/v1/"
+    assert str(AnthropicProvider("Anthropic", **kwargs)._sdk().base_url).rstrip("/") == "https://api.anthropic.com"
+    custom = OpenAIProvider("Proxy", **{**kwargs, "base_url": "https://proxy.example/v1"})
+    assert str(custom._sdk().base_url) == "https://proxy.example/v1/"
+
+
+def test_openai_responses_input_replays_native_output_and_rebuilds_foreign_turns():
+    native = [{"type": "reasoning", "id": "rs_1", "encrypted_content": "enc"},
+              {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "read_file", "arguments": "{}"}]
+    out = OpenAIProvider._input([
+        {"role": "user", "content": "do it"},
+        {"role": "assistant", "text": "", "tool_calls": [{"id": "c1", "name": "read_file", "input": {}}],
+         "native": {"kind": "openai_responses", "output": native}},
+        {"role": "tool", "results": [{"tool_call_id": "c1", "name": "read_file", "content": "", "is_error": True}], "note": "one turn left"},
+    ])
+    assert out[1:3] == native  # reasoning stays paired with its function call
+    assert out[3] == {"type": "function_call_output", "call_id": "c1", "output": "ERROR: (no output)"}
+    assert out[4] == {"role": "user", "content": "one turn left"}
+    foreign = OpenAIProvider._input(CONVERSATION)  # turns produced by another provider carry no native output
+    assert {"type": "function_call", "call_id": "c1", "name": "read_file", "arguments": '{"path": "a"}'} in foreign
+    assert not any(i.get("type") == "reasoning" for i in foreign)
+
+
+async def test_openai_uses_the_responses_api_with_tools_and_drops_rejected_parameters():
+    from types import SimpleNamespace as NS
+
+    import httpx
+    import openai
+
+    from app.providers.base import LLMRequest, ToolSpec
+
+    calls = []
+
+    class Item(NS):
+        def model_dump(self, **_):
+            return {k: v for k, v in vars(self).items() if v is not None}
+
+    class Responses:
+        async def create(self, **kw):
+            calls.append(kw)
+            if "temperature" in kw:
+                resp = httpx.Response(400, request=httpx.Request("POST", "https://api.openai.com/v1/responses"))
+                raise openai.BadRequestError("Unsupported parameter: 'temperature'", response=resp, body=None)
+            return NS(status="completed", model="gpt-6-luna", incomplete_details=None,
+                      usage=NS(input_tokens=100, output_tokens=20, input_tokens_details=NS(cached_tokens=40)),
+                      output=[Item(type="reasoning", id="rs_1", encrypted_content="enc"),
+                              Item(type="function_call", id="fc_1", call_id="c9", name="read_file", arguments='{"path": "a"}')])
+
+    provider = OpenAIProvider("OpenAI", api_key="k", base_url=None, timeout=10.0, max_retries=0)
+    provider._client = NS(responses=Responses(), chat=None)  # chat=None: Chat Completions must not be touched
+    req = LLMRequest(system="sys", messages=[{"role": "user", "content": "go"}], model="gpt-6-luna", temperature=0.2,
+                     effort="max", tools=[ToolSpec("read_file", "Read a file", {"type": "object", "properties": {}})])
+    resp = await provider._complete(req)
+    assert len(calls) == 2 and "temperature" not in calls[1]  # rejected once, dropped, remembered
+    sent = calls[1]
+    assert sent["instructions"] == "sys" and sent["store"] is False and sent["reasoning"] == {"effort": "xhigh"}
+    assert sent["tools"][0] == {"type": "function", "name": "read_file", "description": "Read a file",
+                                "parameters": {"type": "object", "properties": {}}, "strict": False}
+    assert resp.stop_reason == "tool_use" and resp.tool_calls[0].id == "c9" and resp.tool_calls[0].input == {"path": "a"}
+    assert resp.usage.input_tokens == 60 and resp.usage.cache_read_tokens == 40 and resp.usage.output_tokens == 20
+    assert resp.native["kind"] == "openai_responses" and resp.native["output"][0]["type"] == "reasoning"
+    await provider._complete(req)
+    assert "temperature" not in calls[2]

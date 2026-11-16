@@ -9,6 +9,7 @@ import anthropic
 from .base import LLMProvider, LLMRequest, LLMResponse, ProviderError, ToolCall, Usage, log
 
 DEFAULT_MODEL = "claude-opus-5-5"
+ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
 FALLBACK_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"]
 # Sampling parameters are rejected (HTTP 400) by current models; only these still accept temperature.
 TEMPERATURE_MODELS = ("claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-4-6", "claude-sonnet-4-5", "claude-opus-4-5")
@@ -51,7 +52,9 @@ class AnthropicProvider(LLMProvider):
     def _sdk(self) -> anthropic.AsyncAnthropic:
         if self._client is None:
             # Retries are handled by LLMProvider.complete so they are visible and budget-aware.
-            self._client = anthropic.AsyncAnthropic(api_key=self.api_key, base_url=self.base_url,
+            # Explicit for the same reason as the OpenAI adapter: an empty ANTHROPIC_BASE_URL in the environment
+            # must not replace the real endpoint.
+            self._client = anthropic.AsyncAnthropic(api_key=self.api_key, base_url=self.base_url or ANTHROPIC_DEFAULT_BASE_URL,
                                                     timeout=self.timeout, max_retries=0)
         return self._client
 

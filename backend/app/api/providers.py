@@ -1,7 +1,9 @@
 """Provider configuration. API keys are write-only: they are encrypted at rest and never returned."""
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,8 +12,17 @@ from ..core.security import encrypt_secret, secret_hint
 from ..models import ProviderConfig, User, utcnow
 from ..providers import registry
 from ..providers.anthropic_provider import FALLBACK_MODELS
+from ..providers.openai_provider import SUGGESTED_MODEL
 from ..schemas import ProviderIn, ProviderPatch
 from .deps import audit, current_user, require_admin
+
+NEEDS_MODEL = ("Choose a default model for this OpenAI provider. OpenAI has no built-in default, and without one "
+               "the agents cannot run.")
+
+
+def _suggested(kind: str, models: list[str]) -> str | None:
+    return SUGGESTED_MODEL if kind == "openai" and SUGGESTED_MODEL in models else None
+
 
 router = APIRouter(prefix="/providers", tags=["providers"])
 
@@ -53,6 +64,8 @@ async def create_provider(body: ProviderIn, request: Request, db: AsyncSession =
     if body.kind == "openai_compatible" and not body.base_url:
         raise HTTPException(400, "An OpenAI-compatible provider needs a base URL.")
     _check_external(body.kind, body.base_url, body.confirm_external)
+    if body.kind == "openai" and (body.api_key or registry.env_key("openai")) and not (body.default_model or "").strip():
+        raise HTTPException(422, NEEDS_MODEL)
     cfg = ProviderConfig(name=body.name, kind=body.kind, base_url=body.base_url, default_model=body.default_model,
                          timeout_seconds=body.timeout_seconds, max_retries=body.max_retries, enabled=body.enabled,
                          is_default=body.is_default)
@@ -91,6 +104,10 @@ async def update_provider(provider_id: uuid.UUID, body: ProviderPatch, request: 
         cfg.is_default = True
     elif body.is_default is False:
         cfg.is_default = False
+    # Saving a key or a model for OpenAI must leave it usable: it has no built-in default model.
+    if cfg.kind == "openai" and fields & {"api_key", "default_model"} and registry.build(cfg).configured \
+            and not cfg.default_model:
+        raise HTTPException(422, NEEDS_MODEL)
     await audit(db, request, "provider.update", "provider", str(cfg.id),
                 {"fields": sorted(fields - {"api_key"}), "key_changed": bool(body.api_key or body.clear_api_key)})
     await db.flush()
@@ -132,6 +149,33 @@ async def list_models(provider_id: uuid.UUID, db: AsyncSession = Depends(get_db)
         return {"models": FALLBACK_MODELS if cfg.kind == "anthropic" else [], "live": False,
                 "detail": "Provider is not configured; showing known model ids only."}
     try:
-        return {"models": await provider.list_models(), "live": True}
+        models = await provider.list_models()
+        return {"models": models, "live": True, "suggested": _suggested(cfg.kind, models)}
     except Exception as exc:
         return {"models": FALLBACK_MODELS if cfg.kind == "anthropic" else [], "live": False, "detail": str(exc)[:300]}
+
+
+class ModelsPreview(BaseModel):
+    """List models for a provider that is not saved yet, or with a key that is about to replace the stored one."""
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["anthropic", "openai", "openai_compatible"]
+    api_key: str | None = Field(None, max_length=500)
+    base_url: str | None = Field(None, max_length=500)
+    confirm_external: bool = False
+
+
+@router.post("/preview-models")
+async def preview_models(body: ModelsPreview, user: User = Depends(require_admin)) -> dict:
+    """Ask the provider which models a key can use, without storing anything. The key is used for this one
+    request and is not logged or audited. A non-default address needs the same approval as saving it would."""
+    _check_external(body.kind, body.base_url or None, body.confirm_external)
+    api_key = (body.api_key or "").strip() or registry.env_key(body.kind) or None
+    adapter = registry.ADAPTERS[body.kind]("preview", api_key=api_key, base_url=body.base_url or None, timeout=20.0,
+                                           max_retries=0)
+    if not adapter.configured:
+        return {"models": [], "live": False, "detail": "Enter the API key first."}
+    try:
+        models = await adapter.list_models()
+        return {"models": models, "live": True, "suggested": _suggested(body.kind, models)}
+    except Exception as exc:
+        return {"models": [], "live": False, "detail": str(exc)[:300].replace(api_key or "\0", "[key]")}

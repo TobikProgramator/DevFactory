@@ -55,7 +55,7 @@ function ImportProject() {
               ? <>The project was created from <span className="font-mono">{result.repo}</span> at commit <span className="font-mono">{result.sha?.slice(0, 12)}</span> of <span className="font-mono">{result.branch}</span>. Its local main now shares history with GitHub.</>
               : <>The project was created and connected to <span className="font-mono">{result.repo}</span>. {result.problem}</>}
           </Notice>
-          <p className="text-sm text-muted">Nothing runs yet. Open the project, check the description says what you want changed, and press <span className="font-semibold text-ink">Start building</span> when you are ready.</p>
+          <p className="text-sm text-muted">Nothing runs yet. Open the project and press <span className="font-semibold text-ink">Start building</span>: you are shown the request the agents will work from, and can write or change it, before anything starts.</p>
           <Button variant="primary" onClick={() => router.push(`/projects/${result.id}?tab=github`)}>Open the project</Button>
         </div>
       </>
@@ -91,7 +91,7 @@ function ImportProject() {
           </div>
           {repo.permissions && !repo.permissions.push && <Notice tone="amber">You can read this repository but not write to it. You can import it and let agents work, but you will not be able to push the result back from this account.</Notice>}
           <Field label="Project name"><input className="field" required minLength={2} maxLength={120} value={name} onChange={(e) => setName(e.target.value)} /></Field>
-          <Field label="What should the agents do?" hint="The change you want, in your own words. This becomes the project's brief. You can leave it empty and write it before starting the workflow.">
+          <Field label="What should the agents do?" hint="The change you want, in your own words. This is the brief the agents work from. You can leave it empty now: nothing starts without it, and you are asked again when you press Start building.">
             <textarea className="field min-h-32" maxLength={20000} value={task} onChange={(e) => setTask(e.target.value)} placeholder="For example: add a /health endpoint that returns the app version, with a test." />
           </Field>
           <p className="text-xs text-faint">Agents work on separate branches in isolated sandboxes and never receive your GitHub credential. A project runs one agent workflow; for a second change to the same repository, start another project from it.</p>

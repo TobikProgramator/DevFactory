@@ -74,7 +74,7 @@ export function RepoOverview({ project }: { project: ProjectDetail }) {
       <aside className="min-w-0 space-y-5 text-sm">
         <section>
           <h2 className="mb-2 font-semibold">About</h2>
-          <p className="whitespace-pre-wrap text-ink/85">{project.description}</p>
+          <p className="whitespace-pre-wrap text-ink/85">{project.description || <span className="text-muted">No brief yet. Press Start building and you will be asked what the agents should do.</span>}</p>
           {preview?.status === "running" && preview.url && (
             <a href={preview.url} target="_blank" rel="noreferrer" className="mt-2 flex items-center gap-1.5 text-sm font-medium text-ink hover:underline">
               <ExternalLink className="h-3.5 w-3.5 text-faint" aria-hidden />{preview.url.replace(/^https?:\/\//, "")}
@@ -178,7 +178,7 @@ export function DocsView({ project }: { project: ProjectDetail }) {
           <>
             <h2 className="border-b border-line px-5 py-2.5 text-sm font-semibold">Project brief</h2>
             <div className="space-y-5 px-6 py-5 max-sm:px-4">
-              <div><h3 className="label">Description</h3><p className="max-w-[76ch] whitespace-pre-wrap text-sm leading-relaxed">{project.description}</p></div>
+              <div><h3 className="label">Description</h3><p className="max-w-[76ch] whitespace-pre-wrap text-sm leading-relaxed">{project.description || <span className="text-muted">No brief yet.</span>}</p></div>
               {project.requirements.map((r) => (
                 <div key={r.id}><h3 className="label">{REQ_LABEL[r.kind] ?? humanize(r.kind)}</h3><p className="max-w-[76ch] whitespace-pre-wrap text-sm leading-relaxed">{r.content}</p></div>
               ))}

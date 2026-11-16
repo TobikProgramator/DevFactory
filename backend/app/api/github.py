@@ -409,8 +409,9 @@ async def import_repo(body: ImportIn, request: Request, db: AsyncSession = Depen
     while (await db.execute(select(Project.id).where(Project.slug == slug))).first():
         n += 1
         slug = f"{base}-{n}"
-    task = body.task.strip() or f"Imported from the GitHub repository {full}. Describe the change you want before starting the workflow."
-    project = Project(owner_id=user.id, name=title, slug=slug, description=task, status="draft")
+    # No task yet means no brief: the description stays empty and the workflow cannot start until one is given.
+    # (A placeholder here would be handed to the agents as their brief, and they would invent work from it.)
+    project = Project(owner_id=user.id, name=title, slug=slug, description=body.task.strip(), status="draft")
     db.add(project)
     await db.flush()
     db.add(ProjectConfig(project_id=project.id, services=[]))
