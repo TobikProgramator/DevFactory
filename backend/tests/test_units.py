@@ -299,7 +299,7 @@ def test_the_pages_manifest_entry_becomes_a_workflow():
     assert not _ROOT_URL_RE.search('<script src="//cdn.example.com/x.js"></script>')
 
 
-def test_a_mostly_sequential_plan_is_sent_back_once():
+def test_a_chain_of_tasks_is_sent_back_once_to_be_merged_or_made_parallel():
     from app.orchestrator.planning import plan_shape, reshape_request, too_serial
 
     def t(key, deps=(), size="M"):
@@ -308,7 +308,7 @@ def test_a_mostly_sequential_plan_is_sent_back_once():
     chain = [t("T-001", size="S"), t("T-002", ["T-001"]), t("T-003", ["T-002"]), t("T-004", ["T-003"], "L")]
     shape = plan_shape(chain)
     assert (shape["critical"], shape["total"], shape["large"]) == (9, 9, ["T-004"]) and too_serial(shape)
-    assert "T-004" in reshape_request(shape)
+    assert "Merge chained tasks into one task" in reshape_request(shape)
     # A small skeleton, then four features side by side: the chain is the skeleton plus one feature.
     fan = [t("T-001", size="S")] + [t(f"T-00{i}", ["T-001"]) for i in range(2, 6)]
     shape = plan_shape(fan)

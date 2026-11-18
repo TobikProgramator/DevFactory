@@ -130,14 +130,17 @@ GitHub views refresh when you open or refresh them.
 DevFactory sizes the work before doing it, so a small thing is delivered fast and a large thing gets the care it
 needs. The Tech Lead reads the brief and decides:
 
-- **A small project** (a single-page app, a small game, a landing page, a script, a simple tool with no backend
-  of its own) is planned in that same step and built directly: normally one engineer, who writes the code, its
-  tests, the run manifest and a README in one task. The work is reviewed, the platform runs the tests, and it is
-  delivered. No requirements, architecture or design documents, and no separate scaffolding, QA or security
-  tasks.
-- **A larger project** brings in the Project Manager, Architect, Designer and Security Engineer, but only those
-  it needs, and is planned in as few tasks as allow engineers to work in parallel. Each engineer writes the
-  tests for what they build.
+- **Most projects** are built by **one engineer**, including a complete web app with a backend, a database and
+  a frontend. The Tech Lead plans it in that same step as one task, and the engineer builds all of it, tests
+  included, working in stretches of about 40 steps with a hand-off note between them, so a long build never
+  drags a huge conversation along. One review, the platform's own test run, delivered. No requirements,
+  architecture or design documents. One engineer who holds the whole design in mind is faster and much
+  cheaper than a team that has to coordinate, review and merge each other's work.
+- **A larger project** is one that clearly splits into big parts that can be built independently against a
+  fixed contract (separate services or apps, a mobile app and its API), or that needs written requirements,
+  design or a security review first (real money, payment credentials, multi-tenant accounts, an unclear brief).
+  It brings in only the specialists it needs and is planned as one task per independent part; those parts are
+  built at the same time.
 
 The same sizing applies to every later change (below). The project's Overview shows what was decided and why.
 
