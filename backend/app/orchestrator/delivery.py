@@ -106,7 +106,8 @@ async def phase_delivery(project_id: str, wf_id: uuid.UUID) -> None:
         # No delivery review for a quick change: the facts decide. Every task was reviewed before it was merged,
         # and the platform has just run the tests on main.
         mine = [t for t in tasks if t.key.startswith(rnd.prefix)]
-        unfinished = [t for t in mine if t.status != "done"]
+        unfinished = [t for t in mine if t.status not in ("done", "dropped")]
+        dropped = [t for t in mine if t.status == "dropped"]
         d = {"ready": verified and not unfinished,
              "summary": ("A quick change, made" if rnd.is_change else "Built directly from the brief,")
                         + " without requirements or design documents.\n\n"
@@ -114,7 +115,8 @@ async def phase_delivery(project_id: str, wf_id: uuid.UUID) -> None:
              "run_instructions": "Unchanged by this change; see the README." if rnd.is_change
                                  else "See the README and the `devfactory.json` run manifest.",
              "known_issues": [f"{t.key} {t.title} is {t.status}" + (f": {t.error[:200]}" if t.error else "")
-                              for t in unfinished]}
+                              for t in unfinished]
+                             + [f"{t.key} {t.title} was not done: {(t.error or '')[:300]}" for t in dropped]}
     else:
         outcome = await run_agent(project_id=project_id, role="tech_lead", purpose="delivery", brief=brief,
                                   ctx=make_ctx(project_id, cfg, "tech_lead"), result_tool=results.DELIVERY,

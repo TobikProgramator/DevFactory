@@ -26,7 +26,7 @@ from .results import ResultTool
 
 log = get_logger("agent")
 STOP_KEY = "devfactory:wf:stop:{project_id}"
-REVIEW_PURPOSES = {"review", "plan", "triage", "delivery", "security"}
+REVIEW_PURPOSES = {"review", "plan", "triage", "delivery", "security", "unblock"}
 
 
 @dataclass
@@ -125,7 +125,8 @@ async def _finish(run_id: uuid.UUID, project_id: str, role: str, status: str, *,
 async def run_agent(*, project_id: str, role: str, purpose: str, brief: str, ctx: ToolContext,
                     result_tool: ResultTool | None, workflow_id: uuid.UUID | None = None,
                     tool_subset: set[str] | None = None, use_tools: bool = True,
-                    counterpart: str | None = None, effort: str | None = None) -> AgentOutcome:
+                    counterpart: str | None = None, effort: str | None = None,
+                    min_turns: int | None = None) -> AgentOutcome:
     """Run one agent to completion. Never fabricates output: every failure mode is a distinct status."""
     pid = uuid.UUID(project_id)
     async with session_scope() as db:
@@ -147,7 +148,8 @@ async def run_agent(*, project_id: str, role: str, purpose: str, brief: str, ctx
         db.add(run)
         await db.flush()
         run_id = run.id
-        max_turns, max_tokens = cfg.max_turns, cfg.max_tokens
+        # Bigger tasks need more steps; the agent's own setting still applies when it is higher.
+        max_turns, max_tokens = max(cfg.max_turns, min_turns or 0), cfg.max_tokens
         # An effort set on the agent is the person's choice and wins; otherwise the caller's suggestion (scaled
         # to how hard the task is) applies.
         temperature, effort = cfg.temperature, cfg.effort or effort

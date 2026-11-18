@@ -17,7 +17,7 @@ const COLUMNS: { id: string; label: string; statuses: string[]; hue: Hue }[] = [
   { id: "queued", label: "Queued", statuses: ["pending", "ready"], hue: "blue" },
   { id: "progress", label: "In progress", statuses: ["in_progress", "changes_requested"], hue: "cyan" },
   { id: "review", label: "In review", statuses: ["waiting", "in_review"], hue: "violet" },
-  { id: "done", label: "Done", statuses: ["done"], hue: "mint" },
+  { id: "done", label: "Done", statuses: ["done", "dropped"], hue: "mint" },
   { id: "stopped", label: "Failed or blocked", statuses: ["failed", "blocked", "cancelled"], hue: "rose" },
 ];
 

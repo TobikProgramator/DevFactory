@@ -402,6 +402,9 @@ async def phase_planning(project_id: str, wf_id: uuid.UUID) -> None:
             "task a small skeleton (complexity S: package and config files, the folder layout, the shared types "
             "and interfaces from the architecture, stub modules) and let the feature tasks depend only on it. "
             "Prefer several M tasks to one L task; a long chain of dependent tasks is slow.\n"
+            "- Agents work in a sandbox with no Docker: a task may write Docker or Compose files, but no acceptance "
+            "criterion may require building or running images. When the project has a database, each branch has "
+            "its own PostgreSQL database plus a separate empty test database (TEST_DATABASE_URL).\n"
             + scope +
             f"{client_request(project, rnd.request)}\n\n<prd>\n{prd.content if prd else NOT_WRITTEN}\n</prd>\n\n"
             f"<architecture>\n{arch.content if arch else NOT_WRITTEN}\n</architecture>\n\n"

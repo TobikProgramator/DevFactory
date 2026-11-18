@@ -16,7 +16,7 @@ const TONES: Record<string, Tone> = {
   needs_attention: "rose", budget_exceeded: "rose", exited: "rose", blocked: "rose",
   // waiting: amber
   paused: "amber", interrupted: "amber", waiting: "amber", attention: "amber",
-  pending: "muted", idle: "muted", draft: "muted", cancelled: "muted", removed: "muted", absent: "muted",
+  pending: "muted", dropped: "muted", idle: "muted", draft: "muted", cancelled: "muted", removed: "muted", absent: "muted",
   not_configured: "muted",
 };
 

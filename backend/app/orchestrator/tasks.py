@@ -21,6 +21,12 @@ from .state import WorkflowPause, load_project, main_locks, make_ctx, now, raise
 
 log = get_logger("orchestrator.tasks")
 TERMINAL_BAD = {"failed", "blocked", "cancelled"}
+# What lets the tasks after it go ahead: merged, or dropped by the Tech Lead as impossible or unnecessary.
+SATISFIED = {"done", "dropped"}
+# How often the Tech Lead may step in on one stuck task before it is left failed or blocked.
+MAX_ESCALATIONS = 2
+# Steps an engineer may take, by task size. The agent's own setting still applies when it is higher.
+TURNS_BY_COMPLEXITY = {"S": 40, "M": 80, "L": 140}
 # A task may start while the tasks it depends on are implemented but not yet merged: in review, or themselves
 # waiting for theirs. It builds on their branches, and waits for them to be merged before its own review.
 EARLY_START = {"in_review", "waiting"}
@@ -59,7 +65,7 @@ async def refresh_ready(project_id: str) -> None:
                     t.status, t.error = "blocked", "A task this one depends on did not complete."
                     blocked.append(t)
                     changed = True
-                elif all(s == "done" or s in EARLY_START for s in states):
+                elif all(s in SATISFIED or s in EARLY_START for s in states):
                     t.status = "ready"
                     changed = True
     for t in blocked:
@@ -82,7 +88,7 @@ async def wait_for_dependencies(project_id: str, task_id: uuid.UUID) -> bool:
         deps = await _dependencies(task_id)
         if any(d.status in TERMINAL_BAD for d in deps):
             return False
-        if all(d.status == "done" for d in deps):
+        if all(d.status in SATISFIED for d in deps):
             return True
         stop = await stop_requested(project_id)
         if stop:
@@ -233,15 +239,15 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
     """Drive one task through implement → review → merge, with bounded retries."""
     runner = get_runner()
     pid = uuid.UUID(project_id)
+    extended = False  # whether running out of steps has already been forgiven in this run
     while True:
         async with session_scope() as db:
             task = await db.get(Task, task_id)
             if task is None or task.status in ("done", "cancelled"):
                 return
             if task.iterations >= cfg.max_task_iterations:
-                task.status, task.finished_at = "failed", now()
-                task.error = (f"Gave up after {task.iterations} attempts. Last feedback: "
-                              f"{(task.review_feedback or 'none')[:1500]}")
+                exhausted = (f"Gave up after {task.iterations} attempts. Last feedback: "
+                             f"{(task.review_feedback or 'none')[:1500]}")
                 key, title, role = task.key, task.title, task.agent_role
                 failed = True
             else:
@@ -254,11 +260,21 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
                                         .where(TaskDependency.task_id == task_id))).scalars().all()
             deps = list((await db.execute(select(Task).where(Task.id.in_(dep_ids)))).scalars()) if dep_ids else []
             dep_notes = [f"- {d.key} {d.title}: {(d.result_summary or '')[:400]}"
-                         + ("" if d.status == "done" else " (implemented and in review, not merged yet: its code is "
-                            "on your branch, and may still change slightly if the review asks for fixes)")
+                         + ("" if d.status == "done" else
+                            f" (DROPPED by the Tech Lead, so it does not exist: {(d.error or '')[:300]})"
+                            if d.status == "dropped" else
+                            " (implemented and in review, not merged yet: its code is on your branch, and may "
+                            "still change slightly if the review asks for fixes)")
                          for d in deps]
-            early = [(d.key, d.branch) for d in deps if d.status != "done" and d.branch]
+            early = [(d.key, d.branch) for d in deps if d.status not in SATISFIED and d.branch]
         if failed:
+            # Before giving up, the Tech Lead looks at why it keeps failing and either redirects it or drops it.
+            if await escalate(project_id, wf_id, task_id, cfg, exhausted, fresh_budget=True):
+                continue
+            async with session_scope() as db:
+                t = await db.get(Task, task_id)
+                if t.status != "dropped":
+                    t.status, t.finished_at, t.error = "failed", now(), exhausted
             await emit("task_failed", f"{key} {title} failed after the maximum number of attempts",
                        project_id=project_id, agent_role=role, task_id=task_id)
             return
@@ -310,7 +326,8 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
                                       brief=task_brief(task, dep_notes, conflicts, files,
                                                        design_docs=rnd.needs("software_architect")), ctx=ctx,
                                       result_tool=results.COMPLETE_TASK, workflow_id=wf_id,
-                                      effort=effort_for(task.complexity, task.iterations))
+                                      effort=effort_for(task.complexity, task.iterations),
+                                      min_turns=TURNS_BY_COMPLEXITY.get((task.complexity or "M").upper(), 80))
         try:
             await commit_worktree(ctx, f"{task.key}: {task.title}")
         except RunnerError as exc:  # unresolved conflict markers left behind
@@ -327,20 +344,37 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
                                 review_feedback="Conflict markers are still present in: " + ", ".join(files))
                 continue
         if not outcome.ok or not outcome.result:
-            await _set_task(task_id, status="changes_requested",
-                            review_feedback=f"The previous attempt ended without a result ({outcome.error}). "
-                                            "Continue from the work already on the branch.")
+            out_of_steps = (outcome.error or "").startswith("Turn limit") and not extended
+            async with session_scope() as db:
+                t = await db.get(Task, task_id)
+                t.status = "changes_requested"
+                t.review_feedback = (
+                    "You ran out of steps before finishing. Everything you did is committed on this branch: look at "
+                    "what is there, finish what is missing, verify, and call complete_task. Work in larger steps "
+                    "(several files or commands per turn)." if out_of_steps else
+                    f"The previous attempt ended without a result ({outcome.error}). Continue from the work "
+                    "already on the branch.")
+                if out_of_steps:
+                    t.iterations = max(0, t.iterations - 1)  # progress, not a failure: once per run
+            extended = extended or out_of_steps
             continue
         report = outcome.result
         if report["status"] == "blocked":
-            await _set_task(task_id, status="blocked", error=report.get("blocker"), finished_at=now(),
-                            result_summary=report.get("summary"))
-            await emit("task_blocked", f"{task.key} blocked: {(report.get('blocker') or '')[:200]}",
+            await _set_task(task_id, result_summary=report.get("summary"))
+            await emit("task_blocked", f"{task.key} reports a blocker: {(report.get('blocker') or '')[:200]}",
                        project_id=project_id, agent_role=task.agent_role, task_id=task_id)
+            # A blocker is a question for the Tech Lead, not the end of the task and everything after it.
+            if await escalate(project_id, wf_id, task_id, cfg, f"The engineer reported this blocker:\n"
+                              f"{report.get('blocker')}\n\nTheir summary: {report.get('summary')}"):
+                continue
+            async with session_scope() as db:
+                t = await db.get(Task, task_id)
+                if t.status != "dropped":
+                    t.status, t.error, t.finished_at = "blocked", report.get("blocker"), now()
             return
 
         # ---- wait for what this builds on ---------------------------------------------------------
-        if any(d.status != "done" for d in await _dependencies(task_id)):
+        if any(d.status not in SATISFIED for d in await _dependencies(task_id)):
             # Implemented on top of work still in review. Its dependents may start on this branch meanwhile.
             await _set_task(task_id, status="waiting", result_summary=report.get("summary"))
             await emit("task_waiting", f"{task.key} is implemented and waits for the tasks it builds on to be merged",
@@ -437,6 +471,75 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
         except RunnerError as exc:
             log.warning("worktree_cleanup_failed", task=task.key, error=exc.detail)
         return
+
+
+UNBLOCK_FACTS = (
+    "Facts about the sandbox that explain most blockers:\n"
+    "- Packages download only when run_command is called with install=true and the command is a plain package-"
+    "manager call (`cd web && pnpm install`, `cd api && uv sync`, `pip install -r requirements.txt`). Installs "
+    "inside scripts run offline and fail with DNS errors such as EAI_AGAIN; the network is not broken.\n"
+    "- There is no Docker: Docker and Compose files can be written and checked statically, never built or run. "
+    "Drop such criteria rather than retrying them.\n"
+    "- With a database, DATABASE_URL and a separate empty TEST_DATABASE_URL are always provided.\n"
+    "- Engineers cannot run git; the platform commits, merges and resolves branches.\n"
+    "- A skeleton or setup task must not wait for files that later feature tasks create.\n")
+
+
+async def escalate(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: ProjectConfig, problem: str,
+                   fresh_budget: bool = False) -> bool:
+    """The Tech Lead investigates a stuck task and redirects it (True: try again) or drops it (False)."""
+    async with session_scope() as db:
+        task = await db.get(Task, task_id)
+        if task is None or task.escalations >= MAX_ESCALATIONS:
+            return False
+        task.escalations += 1
+        criteria = "\n".join(f"- {c}" for c in task.acceptance_criteria) or "- (none)"
+        brief = (
+            f"Task {task.key} — {task.title} ({ROLES[task.agent_role].name}) is stuck, and the tasks after it "
+            "wait for it. Find out why and decide how it continues. Its branch is checked out in your workspace: "
+            "look at what is actually there and reproduce the problem before you believe the report.\n\n"
+            f"<task_description>\n{task.description}\n</task_description>\n\nAcceptance criteria:\n{criteria}\n\n"
+            f"<problem>\n{problem[:4000]}\n</problem>\n\n"
+            + (f"<last_review_feedback>\n{task.review_feedback[:3000]}\n</last_review_feedback>\n\n"
+               if task.review_feedback else "")
+            + UNBLOCK_FACTS + "\n"
+            "Decide:\n- retry, with concrete guidance (and a revised description or acceptance criteria if the "
+            "scope must change, for example to remove something the sandbox makes impossible), when the task can "
+            "be done;\n- drop, when it cannot or need not be done; the tasks after it then go ahead without it, so "
+            "say in the diagnosis what they must not rely on.")
+        key, role, worktree, branch = task.key, task.agent_role, task.worktree, task.branch
+    await emit("task_escalated", f"Tech Lead is looking into stuck task {key}", project_id=project_id,
+               agent_role="tech_lead", task_id=task_id)
+    lead_ctx = make_ctx(project_id, cfg, "tech_lead", worktree=worktree, branch=branch, task_id=task_id)
+    async with _global_slots:
+        outcome = await run_agent(project_id=project_id, role="tech_lead", purpose="unblock", brief=brief,
+                                  ctx=lead_ctx, result_tool=results.UNBLOCK, workflow_id=wf_id, effort="high")
+    raise_for_outcome(outcome, f"unblocking {key}")
+    if not outcome.ok or not outcome.result:
+        return False
+    d = outcome.result
+    async with session_scope() as db:
+        task = await db.get(Task, task_id)
+        if d["decision"] == "drop":
+            task.status, task.finished_at = "dropped", now()
+            task.error = f"Dropped by the Tech Lead: {d['diagnosis']}"[:2000]
+        else:
+            if d.get("description"):
+                task.description = d["description"]
+            if d.get("acceptance_criteria"):
+                task.acceptance_criteria = d["acceptance_criteria"]
+            task.review_feedback = (f"The Tech Lead looked into why this task was stuck.\nDiagnosis: {d['diagnosis']}"
+                                    f"\nWhat to do now: {d['guidance']}")
+            task.status, task.error = "changes_requested", None
+            if fresh_budget:
+                task.iterations = 0
+    if d["decision"] == "drop":
+        await emit("task_dropped", f"Tech Lead dropped {key}: {d['diagnosis'][:200]}", project_id=project_id,
+                   agent_role="tech_lead", task_id=task_id)
+        return False
+    await emit("task_unblocked", f"Tech Lead redirected {key}: {d['guidance'][:200]}", project_id=project_id,
+               agent_role="tech_lead", task_id=task_id)
+    return True
 
 
 async def _block_on_dependency(project_id: str, task: Task) -> None:

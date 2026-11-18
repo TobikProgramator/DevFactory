@@ -119,11 +119,14 @@ async def _ensure_postgres(pid: str, wt: str) -> dict[str, str]:
     else:
         raise HTTPException(500, "postgres did not become ready")
     db = dbname(wt)
-    exists = await docker("exec", name, "psql", "-U", "app", "-d", "app", "-tAc",
-                          f"SELECT 1 FROM pg_database WHERE datname='{db}'")
-    if exists.out.strip() != "1":
-        await docker("exec", name, "psql", "-U", "app", "-d", "app", "-c", f'CREATE DATABASE "{db}"')
-    return {"DATABASE_URL": f"postgresql://app:app@db:5432/{db}", "PGHOST": "db", "PGPORT": "5432",
+    test_db = f"{db}_test"[:63]  # a disposable twin, so tests never touch the database the app runs on
+    for d in (db, test_db):
+        exists = await docker("exec", name, "psql", "-U", "app", "-d", "app", "-tAc",
+                              f"SELECT 1 FROM pg_database WHERE datname='{d}'")
+        if exists.out.strip() != "1":
+            await docker("exec", name, "psql", "-U", "app", "-d", "app", "-c", f'CREATE DATABASE "{d}"')
+    return {"DATABASE_URL": f"postgresql://app:app@db:5432/{db}",
+            "TEST_DATABASE_URL": f"postgresql://app:app@db:5432/{test_db}", "PGHOST": "db", "PGPORT": "5432",
             "PGUSER": "app", "PGPASSWORD": "app", "PGDATABASE": db}
 
 

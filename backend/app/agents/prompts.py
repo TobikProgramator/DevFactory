@@ -29,17 +29,22 @@ Execution environment (the same for every agent on this project):
 - You are on your own task branch. Other agents work in parallel on other branches; the Tech Lead reviews your
   branch and the platform merges it into `main`. Do not try to run git yourself — use the git tools.
 - There is no network access by default. To download packages call run_command with install=true and a plain
-  package-manager command (e.g. `pip install -r backend/requirements.txt`, `cd frontend && npm install`).{network_note}
+  package-manager command (e.g. `pip install -r backend/requirements.txt`, `cd frontend && npm install`,
+  `cd api && uv sync`). Only that exact form gets network: installs run inside a script (`bash scripts/setup.sh`,
+  `make install`) run offline and fail with DNS errors such as EAI_AGAIN; that means "no network for this
+  command", not a broken sandbox.{network_note}
 - Python packages install into a persistent per-project user site (plain `pip install ...`; do NOT create
   virtualenvs). Node packages install into node_modules next to their package.json.
 - {database_note}
+- There is no Docker inside the sandbox. You may write a Dockerfile or compose file and check it statically, but
+  you cannot build or run images, so never make a task's completion depend on doing so.
 - Long-running servers must be started with start_server (never with run_command) and must listen on 0.0.0.0.
 - Verify with run_tests (recorded in QA history). Check UI work in a real browser with browser_check.
 
 Project conventions required by the platform:
 - `devfactory.json` at the repository root is the run manifest the platform uses for automated verification
   and the live preview:
-    {{"setup": ["<install command>", ...],
+    {{"setup": ["<plain package-manager command, e.g. cd web && npm ci>", ...],
       "test":  ["<command that exits non-zero on failure>", ...],
       "build": ["<optional build command>", ...],
       "preview": {{"command": "<single command that starts the whole app>", "port": <port>}},
@@ -47,7 +52,9 @@ Project conventions required by the platform:
   All commands run from the repository root. Add "pages" only when the app runs entirely in the browser (no
   server or database of its own), so it can be published to GitHub Pages: the platform turns it into a GitHub
   Actions workflow and checks the output. GitHub Pages serves a project site under /<repository>/, so the built
-  `index.html` must load its assets by relative URL (Vite: `base: './'`), never `/assets/...` or `/src/...`. The preview exposes exactly one port: if the app has a separate
+  `index.html` must load its assets by relative URL (Vite: `base: './'`), never `/assets/...` or `/src/...`.
+  "setup" commands must be plain package-manager commands like the ones above: they are the only commands the
+  platform runs with network, so a setup script would fail offline. The preview exposes exactly one port: if the app has a separate
   API server, the web server must proxy API requests to it (e.g. Next.js rewrites or a Vite proxy), and the
   preview command must start both. Keep this manifest correct whenever you change how the app installs,
   tests or starts.
@@ -140,7 +147,9 @@ def system_prompt(role: str, result_tool: str, *, services: list[str] | None = N
         database_note = (
             "A PostgreSQL 16 server is available. Connection details are in the environment: DATABASE_URL "
             "(postgresql://user:pass@host:port/db) plus PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE. Each "
-            "branch gets its own empty database. Application code must read DATABASE_URL from the environment."
+            "branch gets its own empty database, and a second empty one for tests in TEST_DATABASE_URL, so tests "
+            "and migrations can be checked without touching the app's data. Application code must read "
+            "DATABASE_URL from the environment."
             if "postgres" in (services or []) else
             "No database server is provisioned for this project; use SQLite or in-memory storage if persistence "
             "is needed.")

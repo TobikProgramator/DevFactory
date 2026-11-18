@@ -82,13 +82,38 @@ async def start(project_id: str) -> WorkflowExecution:
                 await db.flush()
             elif wf.status not in RESUMABLE and wf.status != "running":
                 raise WorkflowConflict(f"Workflow is {wf.status} and cannot be started.")
+            resuming = wf.status != "pending"
+            revived = await _revive_failures(db, wf) if resuming else []
             wf.status, wf.updated_at = "running", now()
             wf_id = wf.id
+        if resuming:
+            # We hold the lock, so nothing else drives this workflow: whatever it left in flight (a process that
+            # died before it could clean up) is abandoned and must be picked up again, not skipped.
+            await release_in_flight(pid, "resumed")
     except BaseException:
         await redis.delete(LOCK_KEY.format(project_id=project_id))
         raise
+    if revived:
+        await emit("tasks_revived", f"Resuming: {len(revived)} failed or blocked task(s) get another go "
+                   f"({', '.join(revived[:8])}{'…' if len(revived) > 8 else ''})", project_id=project_id,
+                   payload={"tasks": revived})
     _running[project_id] = asyncio.create_task(_guarded(project_id, wf_id, token), name=f"workflow-{project_id}")
     return wf
+
+
+async def _revive_failures(db, wf: WorkflowExecution) -> list[str]:
+    """Resuming means "carry on and fix what went wrong": this round's failed and blocked tasks get a fresh budget,
+    with what went wrong as their starting point, and the repair loop gets its rounds back."""
+    tasks = (await db.execute(select(Task).where(Task.project_id == wf.project_id,
+                                                 Task.created_at >= wf.created_at,
+                                                 Task.status.in_(("failed", "blocked"))))).scalars().all()
+    for t in tasks:
+        if t.error and not t.error.startswith("A task this one depends on"):
+            t.review_feedback = (f"An earlier attempt at this task did not succeed:\n{t.error[:3000]}\nWork out why "
+                                 "and take a different approach; the work done so far is on this branch.")
+        t.status, t.iterations, t.escalations, t.error, t.finished_at = "pending", 0, 0, None, None
+    wf.repair_iteration = 0
+    return [t.key for t in tasks]
 
 
 OPEN_TASK_STATES = ("pending", "ready", "in_progress", "in_review", "changes_requested", "waiting")

@@ -213,11 +213,17 @@ async def retry_task(task_id: uuid.UUID, request: Request, db: AsyncSession = De
     if task.status not in ("failed", "blocked"):
         raise HTTPException(409, f"Only failed or blocked tasks can be retried (task is {task.status}).")
     task.status, task.iterations, task.error, task.finished_at = "pending", 0, None, None
-    dependents = (await db.execute(select(Task).join(TaskDependency, TaskDependency.task_id == Task.id)
-                                   .where(TaskDependency.depends_on_id == task.id, Task.status == "blocked"))
-                  ).scalars().all()
-    for d in dependents:
-        d.status, d.error = "pending", None
+    # Everything blocked behind it, however far down the chain, waits for it again instead of staying blocked.
+    dependents, frontier = [], [task.id]
+    while frontier:
+        found = (await db.execute(select(Task).join(TaskDependency, TaskDependency.task_id == Task.id)
+                                  .where(TaskDependency.depends_on_id.in_(frontier), Task.status == "blocked"))
+                 ).scalars().all()
+        found = [d for d in found if d not in dependents]
+        for d in found:
+            d.status, d.error, d.finished_at = "pending", None, None
+        dependents += found
+        frontier = [d.id for d in found]
     await audit(db, request, "task.retry", "task", str(task.id), {"key": task.key})
     return {"status": "pending", "unblocked": [d.key for d in dependents]}
 

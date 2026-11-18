@@ -22,6 +22,27 @@ _INSTALL_SEGMENT = re.compile(rf"^\s*(?:[A-Z_][A-Z0-9_]*=\S*\s+)*{_INSTALLERS}")
 _NEUTRAL_SEGMENT = re.compile(r"^\s*(cd|mkdir|echo|export|true|ls|pwd)\b")
 
 
+# What package managers print when they cannot resolve or reach a host.
+_NO_NETWORK = re.compile(r"EAI_AGAIN|ENOTFOUND|getaddrinfo|Temporary failure in name resolution|Name or service not "
+                         r"known|Could not resolve host|Failed to establish a new connection|dns error|"
+                         r"failed to lookup address|Network is unreachable", re.I)
+
+
+def no_network_hint(output: str, ctx: ToolContext, egress: bool) -> str:
+    """Explain a network failure in a command that ran without network, so it is not mistaken for a broken sandbox."""
+    if egress or not _NO_NETWORK.search(output or ""):
+        return ""
+    if ctx.network_policy == "off":
+        return ("\n--- note ---\nThis project has no external network access, so downloads fail. Work with what is "
+                "already installed, or report it as a blocker.")
+    return ("\n--- note ---\nThis failed because the command ran WITHOUT network access; the sandbox network is not "
+            "broken. Commands only get network when run_command is called with install=true AND the command is a "
+            "plain package-manager call (pip/uv/npm/pnpm/yarn/poetry/npx/playwright install), optionally after "
+            "'cd dir &&'. Scripts that install inside them (bash scripts/setup.sh, make install) never get network: "
+            "run the package-manager commands they contain directly, e.g. `cd apps/web && pnpm install` or "
+            "`cd apps/api && uv sync`, with install=true. Once packages are installed, tests and servers work offline.")
+
+
 def is_install_command(command: str) -> bool:
     """True when every segment of the command line is a package-manager call (or harmless glue)."""
     if any(tok in command for tok in ("`", "$(", "<(", "curl ", "wget ", "nc ", "ssh ", "scp ")):
@@ -61,6 +82,8 @@ def format_exec(res: dict) -> str:
         parts.append("--- stdout ---\n" + res["stdout"].rstrip())
     if res.get("stderr"):
         parts.append("--- stderr ---\n" + res["stderr"].rstrip())
+    if res.get("hint"):
+        parts.append(res["hint"].strip("\n"))
     return "\n".join(parts)
 
 
@@ -84,6 +107,8 @@ async def sandbox_exec(ctx: ToolContext, command: str, *, timeout: int | None = 
             egress = True
     res = await ctx.runner.exec(ctx.project_id, ctx.env_spec, command, timeout=limit, cwd=cwd, egress=egress, env=env)
     await track_env(ctx, res["container"], float(res["duration"]))
+    if res.get("exit_code") != 0:
+        res["hint"] = no_network_hint(f"{res.get('stdout', '')}\n{res.get('stderr', '')}", ctx, egress)
     return res
 
 
@@ -114,7 +139,8 @@ async def start_server(ctx: ToolContext, args: dict) -> ToolOutput:
     res = await ctx.runner.bg_start(ctx.project_id, ctx.env_spec, args["name"], args["command"], int(args["port"]),
                                     min(int(args.get("wait_seconds") or 45), 180), args.get("cwd") or "")
     state = "listening" if res["listening"] else ("running but port not open" if res["alive"] else "exited")
-    return ToolOutput(f"server '{res['name']}' is {state} (port {res['port']}).\n--- logs ---\n{res['logs']}",
+    hint = "" if res["listening"] else no_network_hint(res.get("logs") or "", ctx, False)
+    return ToolOutput(f"server '{res['name']}' is {state} (port {res['port']}).\n--- logs ---\n{res['logs']}{hint}",
                       is_error=not res["listening"],
                       event=("server_started", f"Started {res['name']} on :{res['port']}"),
                       payload={"name": res["name"], "port": res["port"]})

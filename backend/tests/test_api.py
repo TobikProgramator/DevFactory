@@ -1,4 +1,5 @@
 """API and service tests against the real database: auth, CSRF, secrets handling, budgets, permissions."""
+import asyncio
 import base64
 import json
 import time
@@ -417,3 +418,161 @@ async def test_a_task_may_start_while_what_it_builds_on_is_in_review():
     await set_status("T-004", "pending")
     await refresh_ready(pid)
     assert (await statuses())["T-004"] == "blocked"
+
+
+async def test_resuming_a_workflow_picks_up_work_its_dead_process_left_in_flight(monkeypatch):
+    from app.core.redis import get_redis
+    from app.models import Task, WorkflowExecution
+    from app.orchestrator import manager
+
+    async def nothing(*_):
+        return None
+    monkeypatch.setattr(manager, "_guarded", nothing)  # only the hand-over is under test, not the phases
+    async with session_scope() as db:
+        p = Project(name="Takeover", slug=f"takeover-{uuid.uuid4().hex[:8]}", description="d")
+        db.add(p)
+        await db.flush()
+        # The old process died mid-task without cleaning up: still "running", its task still "in_progress".
+        db.add(WorkflowExecution(project_id=p.id, status="running", phase="implementation"))
+        t = Task(project_id=p.id, key="C2-T-003", title="t", description="d", agent_role="frontend_engineer",
+                 status="in_progress", iterations=2, acceptance_criteria=[], relevant_files=[])
+        db.add(t)
+        await db.flush()
+        pid, task_id = str(p.id), t.id
+    try:
+        await manager.start(pid)
+        await asyncio.sleep(0)
+        async with session_scope() as db:
+            t = await db.get(Task, task_id)
+            assert (t.status, t.iterations) == ("pending", 1)  # runnable again, and the cut-off attempt is not counted
+    finally:
+        manager._running.pop(pid, None)
+        await get_redis().delete(manager.LOCK_KEY.format(project_id=pid))
+
+
+async def test_retrying_a_task_unblocks_everything_waiting_behind_it(client):
+    from app.models import Task, TaskDependency
+
+    async with session_scope() as db:
+        p = Project(name="Chain", slug=f"chain-{uuid.uuid4().hex[:8]}", description="d")
+        db.add(p)
+        await db.flush()
+        mk = lambda key, status: Task(project_id=p.id, key=key, title=key, description="d", agent_role="backend_engineer",  # noqa: E731
+                                      status=status, iterations=1, acceptance_criteria=[], relevant_files=[])
+        a, b, c, other = mk("T-001", "blocked"), mk("T-002", "blocked"), mk("T-003", "blocked"), mk("T-009", "blocked")
+        db.add_all([a, b, c, other])
+        await db.flush()
+        db.add_all([TaskDependency(task_id=b.id, depends_on_id=a.id), TaskDependency(task_id=c.id, depends_on_id=b.id)])
+        ids = {t.key: t.id for t in (a, b, c, other)}
+    r = await client.post(f"/api/tasks/{ids['T-001']}/retry")
+    assert r.status_code == 200 and sorted(r.json()["unblocked"]) == ["T-002", "T-003"]
+    async with session_scope() as db:
+        assert {k: (await db.get(Task, i)).status for k, i in ids.items()} == {
+            "T-001": "pending", "T-002": "pending", "T-003": "pending", "T-009": "blocked"}
+
+
+async def _stuck_project(n_after: int = 1):
+    from app.models import ProjectConfig, Task, TaskDependency
+
+    async with session_scope() as db:
+        p = Project(name="Stuck", slug=f"stuck-{uuid.uuid4().hex[:8]}", description="d")
+        db.add(p)
+        await db.flush()
+        db.add(ProjectConfig(project_id=p.id, services=[]))
+        mk = lambda key, status: Task(project_id=p.id, key=key, title=f"{key} work", description="Add Docker Compose support and verify it end to end.",  # noqa: E731
+                                      agent_role="devops_engineer", status=status, iterations=1, worktree=key.lower(),
+                                      branch=f"task/{key}", acceptance_criteria=["docker compose up works"], relevant_files=[])
+        stuck = mk("T-005", "in_progress")
+        after = [mk(f"T-10{i}", "pending") for i in range(n_after)]
+        db.add_all([stuck, *after])
+        await db.flush()
+        db.add_all([TaskDependency(task_id=a.id, depends_on_id=stuck.id) for a in after])
+        cfg = (await db.execute(select(ProjectConfig).where(ProjectConfig.project_id == p.id))).scalar_one()
+        return str(p.id), stuck.id, [a.id for a in after], cfg
+
+
+async def test_a_blocker_goes_to_the_tech_lead_who_can_rescope_the_task(monkeypatch):
+    from app.agents.runner import AgentOutcome
+    from app.models import Task
+    from app.orchestrator import tasks as orch
+
+    briefs = []
+
+    async def tech_lead(**kw):
+        briefs.append(kw["brief"])
+        return AgentOutcome("completed", result={
+            "decision": "retry", "diagnosis": "The installs ran inside a script, so they had no network at all.",
+            "guidance": "Run `cd apps/web && pnpm install` with install=true.",
+            "acceptance_criteria": ["compose.yaml is valid and documented"]})
+    monkeypatch.setattr(orch, "run_agent", tech_lead)
+    pid, stuck, _, cfg = await _stuck_project()
+    assert await orch.escalate(pid, uuid.uuid4(), stuck, cfg, "DNS is broken (EAI_AGAIN)") is True
+    assert "EAI_AGAIN" in briefs[0] and "no Docker" in briefs[0]
+    async with session_scope() as db:
+        t = await db.get(Task, stuck)
+        assert t.status == "changes_requested" and t.escalations == 1 and t.iterations == 1
+        assert "pnpm install" in t.review_feedback and t.acceptance_criteria == ["compose.yaml is valid and documented"]
+        t.escalations = orch.MAX_ESCALATIONS
+    assert await orch.escalate(pid, uuid.uuid4(), stuck, cfg, "again") is False and len(briefs) == 1  # bounded
+
+
+async def test_a_task_the_tech_lead_drops_no_longer_holds_up_what_follows(monkeypatch):
+    from app.agents.runner import AgentOutcome
+    from app.models import Task
+    from app.orchestrator import tasks as orch
+
+    async def tech_lead(**kw):
+        return AgentOutcome("completed", result={"decision": "drop", "diagnosis": "Running images is impossible in "
+                                                 "the sandbox and nothing later needs it."})
+    monkeypatch.setattr(orch, "run_agent", tech_lead)
+    pid, stuck, after, cfg = await _stuck_project(n_after=2)
+    assert await orch.escalate(pid, uuid.uuid4(), stuck, cfg, "no docker") is False
+    await orch.refresh_ready(pid)
+    async with session_scope() as db:
+        t = await db.get(Task, stuck)
+        assert t.status == "dropped" and "impossible" in t.error
+        assert [(await db.get(Task, a)).status for a in after] == ["ready", "ready"]
+
+
+async def test_resuming_after_a_failure_gives_failed_and_blocked_work_another_go(monkeypatch):
+    from app.core.redis import get_redis
+    from app.models import Task, WorkflowExecution
+    from app.orchestrator import manager
+
+    async def nothing(*_):
+        return None
+    monkeypatch.setattr(manager, "_guarded", nothing)
+    async with session_scope() as db:
+        p = Project(name="Revive", slug=f"revive-{uuid.uuid4().hex[:8]}", description="d")
+        db.add(p)
+        await db.flush()
+        mk = lambda key, status, error: Task(project_id=p.id, key=key, title=key, description="d",  # noqa: E731
+                                             agent_role="backend_engineer", status=status, iterations=3, escalations=2,
+                                             error=error, acceptance_criteria=[], relevant_files=[])
+        old = mk("T-001", "failed", "from an earlier round")
+        db.add(old)
+        await db.flush()
+        pid, ids = str(p.id), {"T-001": old.id}
+    async with session_scope() as db:  # a later transaction: this round starts after the earlier one's tasks
+        wf = WorkflowExecution(project_id=uuid.UUID(pid), status="failed", phase="qa", repair_iteration=3)
+        db.add(wf)
+        await db.flush()
+        p = await db.get(Project, uuid.UUID(pid))
+        tasks = [mk("C2-T-001", "failed", "Gave up after 3 attempts. Last feedback: tests fail"),
+                 mk("C2-T-002", "blocked", "A task this one depends on did not complete."), mk("C2-T-003", "done", None)]
+        db.add_all(tasks)
+        await db.flush()
+        wf_id = wf.id
+        ids.update({t.key: t.id for t in tasks})
+    try:
+        await manager.start(pid)
+        async with session_scope() as db:
+            got = {k: await db.get(Task, i) for k, i in ids.items()}
+            assert {k: (t.status, t.iterations, t.escalations) for k, t in got.items()} == {
+                "T-001": ("failed", 3, 2),  # another round's task is left alone
+                "C2-T-001": ("pending", 0, 0), "C2-T-002": ("pending", 0, 0), "C2-T-003": ("done", 3, 2)}
+            assert "tests fail" in got["C2-T-001"].review_feedback
+            assert (await db.get(WorkflowExecution, wf_id)).repair_iteration == 0
+    finally:
+        manager._running.pop(pid, None)
+        await get_redis().delete(manager.LOCK_KEY.format(project_id=pid))

@@ -325,3 +325,19 @@ def test_round_stats_measure_how_many_agents_worked_at_once():
     assert serial == {"runs": 3, "wall_seconds": 180, "agent_seconds": 180, "avg_parallel": 1.0, "peak_parallel": 1}
     fan = parallel_stats([(0, 60), (60, 180), (60, 180), (60, 180)])
     assert fan["avg_parallel"] == 2.33 and fan["peak_parallel"] == 3
+
+
+def test_a_network_failure_without_network_is_explained_not_blamed_on_the_sandbox():
+    from types import SimpleNamespace
+
+    from app.tools.shell import format_exec, no_network_hint
+
+    installs, off = SimpleNamespace(network_policy="installs"), SimpleNamespace(network_policy="off")
+    dns = "WARN GET https://registry.npmjs.org/next error (EAI_AGAIN). Will retry"
+    hint = no_network_hint(dns, installs, egress=False)
+    assert "install=true" in hint and "pnpm install" in hint
+    assert no_network_hint(dns, installs, egress=True) == ""  # it had network: a real outage, say nothing
+    assert no_network_hint("AssertionError: 1 != 2", installs, egress=False) == ""
+    assert "no external network access" in no_network_hint("Could not resolve host: pypi.org", off, egress=False)
+    out = format_exec({"exit_code": 1, "duration": 1.0, "stdout": dns, "stderr": "", "hint": hint})
+    assert out.endswith(hint.strip())

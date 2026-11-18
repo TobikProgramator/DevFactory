@@ -100,7 +100,7 @@ const PURPOSES: Record<string, string> = {
   prd: "Writing the requirements document", architecture: "Designing the architecture",
   design_spec: "Writing the design specification", plan: "Reviewing and planning", implement: "Implementing",
   review: "Reviewing a branch", triage: "Triaging failures", security: "Security review",
-  delivery: "Delivery review", consult: "Answering a question",
+  delivery: "Delivery review", consult: "Answering a question", unblock: "Unblocking a stuck task",
 };
 
 export function purposeLabel(purpose?: string | null): string {

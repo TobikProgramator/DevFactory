@@ -69,7 +69,8 @@ class Task(Base, UUIDMixin, TimestampMixin):
     description: Mapped[str] = mapped_column(Text, default="")
     agent_role: Mapped[str] = mapped_column(String(40), index=True)
     type: Mapped[str] = mapped_column(String(24), default="feature")  # feature | bugfix | qa | docs | infra | security
-    # pending | ready | in_progress | waiting | in_review | changes_requested | done | failed | blocked | cancelled
+    # pending | ready | in_progress | waiting | in_review | changes_requested | done | dropped | failed | blocked
+    # | cancelled  (dropped: the Tech Lead decided it cannot or need not be done; what follows goes ahead)
     status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
     complexity: Mapped[str] = mapped_column(String(8), default="M")
     acceptance_criteria: Mapped[list] = mapped_column(JSONB, default=list)
@@ -77,6 +78,8 @@ class Task(Base, UUIDMixin, TimestampMixin):
     branch: Mapped[str | None] = mapped_column(String(160))
     worktree: Mapped[str | None] = mapped_column(String(64))
     iterations: Mapped[int] = mapped_column(Integer, default=0)
+    # How many times the Tech Lead has stepped in because the task was stuck (bounded, see tasks.MAX_ESCALATIONS).
+    escalations: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     result_summary: Mapped[str | None] = mapped_column(Text)
     review_feedback: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)

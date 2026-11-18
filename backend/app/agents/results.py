@@ -174,6 +174,25 @@ COMPLETE_TASK = ResultTool(ToolSpec(
     extra_check=lambda a: "blocker is required when status is 'blocked'"
     if a["status"] == "blocked" and not (a.get("blocker") or "").strip() else None)
 
+UNBLOCK = ResultTool(ToolSpec(
+    "submit_unblock", "Decide how a stuck task continues: retry it with your guidance, or drop it.",
+    _obj({"decision": {"type": "string", "enum": ["retry", "drop"],
+                       "description": "retry: the task can be done, with the guidance (and any revised scope) "
+                                      "below. drop: it cannot or need not be done; the tasks after it go ahead "
+                                      "without it."},
+          "diagnosis": {"type": "string", "minLength": 30,
+                        "description": "What actually went wrong, as you found it, not as the engineer reported it."},
+          "guidance": {"type": "string", "description": "Required for retry: exactly what the engineer should do "
+                                                         "differently, with commands or files where useful."},
+          "description": {"type": "string", "minLength": 40,
+                          "description": "Optional: a revised task description, when the scope must change."},
+          "acceptance_criteria": {"type": "array", "items": STR, "minItems": 1,
+                                  "description": "Optional: revised acceptance criteria, e.g. without a criterion "
+                                                 "the sandbox makes impossible."}},
+         ["decision", "diagnosis"])),
+    extra_check=lambda a: "guidance is required when the decision is 'retry'"
+    if a["decision"] == "retry" and not (a.get("guidance") or "").strip() else None)
+
 REVIEW = ResultTool(ToolSpec(
     "submit_review", "Submit your review decision for this task branch.",
     _obj({"decision": {"type": "string", "enum": ["approve", "request_changes"]},
