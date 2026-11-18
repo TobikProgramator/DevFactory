@@ -91,7 +91,7 @@ const SETTINGS = "/settings?section=integrations";
 export function GhError({ error }: { error: unknown }) {
   if (!error) return null;
   const code = error instanceof ApiError ? error.code : null;
-  const account = code === "not_linked" || code === "no_repository_access" || code === "credential_invalid";
+  const account = code === "not_linked" || code === "no_repository_access" || code === "credential_invalid" || code === "missing_workflow_scope";
   return (
     <Notice tone={account || code === "forbidden" ? "amber" : "rose"}>
       {errorMessage(error)}

@@ -42,8 +42,12 @@ Project conventions required by the platform:
     {{"setup": ["<install command>", ...],
       "test":  ["<command that exits non-zero on failure>", ...],
       "build": ["<optional build command>", ...],
-      "preview": {{"command": "<single command that starts the whole app>", "port": <port>}}}}
-  All commands run from the repository root. The preview exposes exactly one port: if the app has a separate
+      "preview": {{"command": "<single command that starts the whole app>", "port": <port>}},
+      "pages": {{"build": "<command that builds the static site>", "dir": "<directory it writes, e.g. dist>"}}}}
+  All commands run from the repository root. Add "pages" only when the app runs entirely in the browser (no
+  server or database of its own), so it can be published to GitHub Pages: the platform turns it into a GitHub
+  Actions workflow and checks the output. GitHub Pages serves a project site under /<repository>/, so the built
+  `index.html` must load its assets by relative URL (Vite: `base: './'`), never `/assets/...` or `/src/...`. The preview exposes exactly one port: if the app has a separate
   API server, the web server must proxy API requests to it (e.g. Next.js rewrites or a Vite proxy), and the
   preview command must start both. Keep this manifest correct whenever you change how the app installs,
   tests or starts.

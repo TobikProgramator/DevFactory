@@ -33,6 +33,7 @@ from ..models import (GitHubDelivery, GitHubRepoConnection, GitHubWebhook, Proje
                       User, UserIdentity)
 from ..orchestrator import manager
 from ..services import github as gh
+from ..services import pages_workflow
 from ..services.github import GitHub, GitHubError
 from .deps import audit, current_user, get_project
 
@@ -912,6 +913,8 @@ async def dispatch(workflow_id: int, body: DispatchIn, request: Request, c: Ctx 
 
 # ------------------------------------------------------------------- pages
 
+PAGES_WORKFLOW_FILE = pages_workflow.PATH.rsplit("/", 1)[-1]
+
 def _pages_out(p: dict | None) -> dict | None:
     if not p:
         return None
@@ -937,12 +940,22 @@ async def pages(c: Ctx = Depends(ctx)) -> dict:
 
 
 class PagesEnable(Confirmed):
-    branch: str
+    # "workflow": a GitHub Actions workflow builds and deploys the site (needed for anything with a build step).
+    # "legacy": GitHub serves the files of a branch as they are.
+    build_type: Literal["legacy", "workflow"] = "legacy"
+    branch: str | None = None
     path: Literal["/", "/docs"] = "/"
 
 
 @router.post(P + "/pages", status_code=201)
 async def pages_enable(body: PagesEnable, request: Request, c: Ctx = Depends(ctx), db: AsyncSession = Depends(get_db)) -> dict:
+    if body.build_type == "workflow":
+        require_confirmation(body.confirm, f"enable pages for {c.full} from github actions")
+        p = await c.gh.post(f"{c.repo}/pages", {"build_type": "workflow"})
+        await audit(db, request, "github.pages_enable", "github_repo", c.full, {"build_type": "workflow"})
+        return _pages_out(p) or {}
+    if not body.branch:
+        raise HTTPException(422, "Choose the branch to publish.")
     branch = gh.check_ref(body.branch)
     require_confirmation(body.confirm, f"enable pages for {c.full} from {branch}:{body.path}")
     p = await c.gh.post(f"{c.repo}/pages", {"build_type": "legacy", "source": {"branch": branch, "path": body.path}})
@@ -955,6 +968,7 @@ class PagesUpdate(Confirmed):
     https_enforced: bool | None = None
     branch: str | None = None
     path: Literal["/", "/docs"] | None = None
+    build_type: Literal["legacy", "workflow"] | None = None
 
 
 @router.put(P + "/pages")
@@ -970,6 +984,9 @@ async def pages_update(body: PagesUpdate, request: Request, c: Ctx = Depends(ctx
     if body.https_enforced is not None:
         change["https_enforced"] = body.https_enforced
         parts.append(f"https={'on' if body.https_enforced else 'off'}")
+    if body.build_type is not None:
+        change["build_type"] = body.build_type
+        parts.append(f"build={body.build_type}")
     if body.branch is not None:
         change["source"] = {"branch": gh.check_ref(body.branch), "path": body.path or "/"}
         parts.append(f"source={body.branch}:{body.path or '/'}")
@@ -984,9 +1001,23 @@ async def pages_update(body: PagesUpdate, request: Request, c: Ctx = Depends(ctx
 @router.post(P + "/pages/builds")
 async def pages_build(body: Confirmed, request: Request, c: Ctx = Depends(ctx), db: AsyncSession = Depends(get_db)) -> dict:
     require_confirmation(body.confirm, f"deploy pages for {c.full}")
-    await c.gh.request("POST", f"{c.repo}/pages/builds")
-    await audit(db, request, "github.pages_build", "github_repo", c.full, {})
-    return {"requested": True}
+    site = await c.gh.get_or_none(f"{c.repo}/pages")
+    if site is None:
+        raise HTTPException(409, "GitHub Pages is not enabled for this repository.")
+    if site.get("build_type") != "workflow":
+        await c.gh.request("POST", f"{c.repo}/pages/builds")
+        await audit(db, request, "github.pages_build", "github_repo", c.full, {})
+        return {"requested": True, "via": "build"}
+    # Published by a workflow: run DevFactory's Pages workflow on the default branch, the only branch it deploys.
+    repo = await c.gh.get(c.repo)
+    ref = repo.get("default_branch")
+    workflow = await c.gh.get_or_none(f"{c.repo}/actions/workflows/{PAGES_WORKFLOW_FILE}")
+    if workflow is None or not ref:
+        raise HTTPException(409, f"The repository's default branch has no {pages_workflow.PATH}. DevFactory writes it "
+                                 "for apps that run in the browser; push and merge a round that includes it first.")
+    await c.gh.request("POST", f"{c.repo}/actions/workflows/{PAGES_WORKFLOW_FILE}/dispatches", json={"ref": ref})
+    await audit(db, request, "github.pages_build", "github_repo", c.full, {"workflow": pages_workflow.PATH, "ref": ref})
+    return {"requested": True, "via": "workflow", "ref": ref}
 
 
 # ---------------------------------------------------------------- projects
@@ -1206,6 +1237,11 @@ async def publish(body: PublishIn, request: Request, c: Ctx = Depends(ctx), db: 
         detail = e.detail.replace(token, "[credential]")
         await audit(db, request, "github.push_failed", "project", str(c.project.id), {"repo": c.full, "branch": plan["remote_branch"]})
         await db.commit()
+        if "without `workflow` scope" in detail or "without 'workflow' scope" in detail:
+            raise GitHubError(409, "missing_workflow_scope",
+                              "GitHub refused the push because it changes a GitHub Actions workflow and DevFactory's "
+                              "access does not include the workflow permission. Grant repository access again in "
+                              "Settings → Integrations, then push again.")
         raise HTTPException(502 if e.status >= 500 else 409, f"The push did not succeed: {detail[:600]}")
     await audit(db, request, "github.push", "project", str(c.project.id),
                 {"repo": c.full, "local_branch": plan["branch"], "remote_branch": plan["remote_branch"], "sha": plan["head_sha"]})

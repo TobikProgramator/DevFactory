@@ -654,6 +654,7 @@ const SCOPE_HELP: Record<string, string> = {
   "user:email": "Read your verified email addresses, to check the sign-in allowlist.",
   repo: "Read and write every repository your account can reach, public and private: code, issues, pull requests, Actions, Pages and webhooks. GitHub does not let an OAuth app be limited to chosen repositories.",
   "read:project": "Read GitHub Projects, to display them.",
+  workflow: "Push changes to GitHub Actions workflow files, such as the workflow that publishes a site to GitHub Pages.",
 };
 const GITHUB_ERRORS: Record<string, string> = {
   cancelled: "You cancelled on GitHub. Nothing was changed.",
@@ -751,6 +752,12 @@ function GitHubAccount({ me }: { me: Me }) {
           <div className="border-t border-line px-4 py-3">
             <p className="label">Permissions granted to DevFactory</p>
             <ScopeList scopes={gh.scopes} />
+            {gh.scopes.length > 0 && gh.scopes_requested.repositories.some((x) => !gh.scopes.includes(x)) && (
+              <p className="mt-2 text-xs text-amber">
+                DevFactory now also asks for {gh.scopes_requested.repositories.filter((x) => !gh.scopes.includes(x)).map((x) => <code key={x} className="font-mono text-ink">{x} </code>)}
+                ({gh.scopes_requested.repositories.filter((x) => !gh.scopes.includes(x)).map((x) => SCOPE_HELP[x] ?? x).join(" ")}) Use Reconnect to grant it.
+              </p>
+            )}
             <p className="mt-2 text-xs text-muted">The token is stored encrypted, is never shown again and never reaches agents or their sandboxes. Every change DevFactory makes on GitHub asks for your confirmation first.</p>
           </div>
         )}

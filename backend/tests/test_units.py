@@ -267,3 +267,33 @@ def test_an_engineers_instructions_are_proportionate_to_the_task():
     diff = {"stat": "style.css | 2 +-", "patch": "-red\n+green"}
     assert "small change and the diff above is all of it" in review_brief(task("S"), {"status": "done"}, diff)
     assert "small change" not in review_brief(task("L"), {"status": "done"}, diff)
+
+
+def test_the_pages_manifest_entry_becomes_a_workflow():
+    import yaml
+
+    from app.orchestrator.qa import _ROOT_URL_RE
+    from app.services import pages_workflow as pw
+
+    assert pw.parse(None) == (None, None)
+    for bad in ("dist", {"build": "", "dir": "dist"}, {"build": "npm run build", "dir": "../etc"},
+                {"build": "a\nb", "dir": "dist"}, {"build": "x", "dir": "a b"}):
+        pages, problem = pw.parse(bad)
+        assert pages is None and problem, bad
+    pages, problem = pw.parse({"build": "npm run build -- --base=./", "dir": "dist/"})
+    assert problem is None and pages == {"build": ["npm run build -- --base=./"], "dir": "dist"}
+
+    wf = yaml.safe_load(pw.render(pages, ["npm ci"]))
+    steps = wf["jobs"]["build"]["steps"]
+    run = [s["run"] for s in steps if "run" in s]
+    assert run == ["npm ci\n", "npm run build -- --base=./\n"]
+    assert steps[-1] == {"uses": "actions/upload-pages-artifact@v3", "with": {"path": "dist"}}
+    assert wf["jobs"]["build"]["if"] == "github.ref_name == github.event.repository.default_branch"
+    assert wf["permissions"] == {"contents": "read", "pages": "write", "id-token": "write"}
+    assert wf["jobs"]["deploy"]["steps"][0]["uses"] == "actions/deploy-pages@v4"
+
+    # The blank-page case: a dev-server index.html, or a build with root-relative asset URLs.
+    assert _ROOT_URL_RE.search('<script type="module" src="/src/main.tsx"></script>')
+    assert _ROOT_URL_RE.search('<link rel="stylesheet" href="/assets/index.css">')
+    assert not _ROOT_URL_RE.search('<script src="./assets/index.js"></script><a href="https://x.dev">')
+    assert not _ROOT_URL_RE.search('<script src="//cdn.example.com/x.js"></script>')

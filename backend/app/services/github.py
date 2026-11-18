@@ -29,9 +29,10 @@ MAX_PER_PAGE = 50
 
 # Sign-in and linking prove who you are and nothing more. Repository features need GitHub's `repo` scope, which
 # for an OAuth app is all-or-nothing across every repository the account can reach; it is requested only when
-# the user explicitly grants repository access in Settings. `read:project` lets Projects be displayed.
+# the user explicitly grants repository access in Settings. `read:project` lets Projects be displayed, and
+# `workflow` lets a push include files under .github/workflows (the GitHub Pages workflow DevFactory writes).
 SCOPES_IDENTITY = "read:user user:email"
-SCOPES_REPOSITORIES = "read:user user:email repo read:project"
+SCOPES_REPOSITORIES = "read:user user:email repo read:project workflow"
 
 OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")

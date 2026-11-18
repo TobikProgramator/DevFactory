@@ -117,6 +117,14 @@ class FakeGitHub:
         if (method, path) == ("PUT", "/repos/octo/app/pulls/3/merge"):
             self.created.append(("merge", body))
             return httpx.Response(200, json={"merged": True, "sha": "b" * 40})
+        if (method, path) == ("POST", "/repos/octo/app/pages"):
+            self.created.append(("pages", body))
+            return httpx.Response(201, json={"status": None, "html_url": "https://octo.github.io/app/", "build_type": body["build_type"]})
+        if (method, path) == ("GET", "/repos/octo/app/actions/workflows/devfactory-pages.yml"):
+            return httpx.Response(200, json={"id": 11, "path": ".github/workflows/devfactory-pages.yml"})
+        if (method, path) == ("POST", "/repos/octo/app/actions/workflows/devfactory-pages.yml/dispatches"):
+            self.created.append(("dispatch", body))
+            return httpx.Response(204)
         if (method, path) == ("POST", "/repos/octo/app/hooks"):
             self.hooks[77] = body
             return httpx.Response(201, json={"id": 77})
@@ -507,6 +515,26 @@ async def test_execution_service_refuses_pushes_anywhere_but_github(linked, proj
         await runner.git(project, "push", sha=sha, remote_url="https://github.com/octo/app.git", remote_branch="--force", token="t")
 
 
+async def test_pages_can_be_published_by_a_workflow(linked, project, fake):
+    url = f"/api/projects/{project}/github/pages"
+    # Served as-is from a branch: the confirmation names the branch. Built by Actions: it names that instead.
+    assert (await linked.post(url, json={"build_type": "workflow", "confirm": "enable pages for octo/app from main:/"})).status_code == 428
+    r = await linked.post(url, json={"build_type": "workflow", "confirm": "enable pages for octo/app from github actions"})
+    assert r.status_code == 201 and r.json()["build_type"] == "workflow"
+    assert fake.created[-1] == ("pages", {"build_type": "workflow"})
+    assert (await linked.post(url, json={"build_type": "legacy", "confirm": "x"})).status_code == 422  # needs a branch
+    # Deploying a workflow-built site runs DevFactory's workflow on the default branch.
+    assert (await linked.post(url + "/builds", json={})).status_code == 428
+    fake.override[("GET", "/repos/octo/app/pages")] = httpx.Response(
+        200, json={"status": "built", "html_url": "https://octo.github.io/app/", "build_type": "workflow"})
+    try:
+        r = await linked.post(url + "/builds", json={"confirm": "deploy pages for octo/app"})
+    finally:
+        fake.override.clear()
+    assert r.status_code == 200 and r.json() == {"requested": True, "via": "workflow", "ref": "main"}
+    assert fake.created[-1] == ("dispatch", {"ref": "main"})
+
+
 # ------------------------------------------------------------ disconnect
 
 async def test_a_revoked_credential_is_reported_not_hidden(linked, project, fake):
@@ -560,3 +588,4 @@ async def test_the_only_sign_in_method_cannot_be_unlinked(fake):
         async with session_scope() as db:
             user = (await db.execute(select(User).where(User.email == "gh-new@example.com"))).scalar_one()
             assert user.is_admin is False
+

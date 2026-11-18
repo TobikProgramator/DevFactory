@@ -580,10 +580,13 @@ type PagesData = {
   deployments: { id: number; sha: string; ref: string; created_at: string; creator: GhUser }[];
 };
 
+const PAGES_WORKFLOW = ".github/workflows/devfactory-pages.yml";
+
 export function PagesTab({ base, conn, ask }: Props) {
   const { data, error, mutate } = useSWR<PagesData>(`${base}/pages`);
   const [branch, setBranch] = React.useState(conn.default_branch ?? "");
   const [path, setPath] = React.useState("/");
+  const [mode, setMode] = React.useState<"workflow" | "legacy">("workflow");
   const [cname, setCname] = React.useState<string | null>(null);
   if (error) return <GhError error={error} />;
   if (!data) return <Loading label="Asking GitHub" />;
@@ -592,14 +595,22 @@ export function PagesTab({ base, conn, ask }: Props) {
     return (
       <Card title="GitHub Pages">
         <div className="space-y-3 px-3.5 py-3">
-          <p className="text-sm text-muted">Pages is not enabled for <span className="font-mono text-ink">{conn.full_name}</span>. Enabling it publishes the chosen branch as a website{conn.private ? " (on most plans the site is public even though the repository is private)" : ""}.</p>
+          <p className="text-sm text-muted">Pages is not enabled for <span className="font-mono text-ink">{conn.full_name}</span>. Enabling it publishes the project as a website{conn.private ? " (on most plans the site is public even though the repository is private)" : ""}.</p>
           <div className="flex flex-wrap items-end gap-3">
-            <Field label="Branch"><input className="field w-56 font-mono text-xs" value={branch} onChange={(e) => setBranch(e.target.value)} /></Field>
-            <Field label="Folder"><select className="field w-28" value={path} onChange={(e) => setPath(e.target.value)}><option value="/">/ (root)</option><option value="/docs">/docs</option></select></Field>
-            <Button variant="primary" disabled={!admin || !branch.trim()} onClick={() => ask({
+            <Field label="Source"><select className="field w-64" value={mode} onChange={(e) => setMode(e.target.value as "workflow" | "legacy")}>
+              <option value="workflow">GitHub Actions (builds the app)</option><option value="legacy">A branch, served as-is</option></select></Field>
+            {mode === "legacy" && <>
+              <Field label="Branch"><input className="field w-56 font-mono text-xs" value={branch} onChange={(e) => setBranch(e.target.value)} /></Field>
+              <Field label="Folder"><select className="field w-28" value={path} onChange={(e) => setPath(e.target.value)}><option value="/">/ (root)</option><option value="/docs">/docs</option></select></Field>
+            </>}
+            <Button variant="primary" disabled={!admin || (mode === "legacy" && !branch.trim())} onClick={() => ask(mode === "workflow" ? {
+              title: "Enable GitHub Pages", label: "Enable Pages", target: [["Repository", conn.full_name], ["Publish from", "GitHub Actions workflow"]],
+              effect: `GitHub publishes whatever the repository's Pages workflow deploys. DevFactory writes that workflow (${PAGES_WORKFLOW}) for apps that run in the browser; it builds and deploys on every push to the default branch.`,
+              run: async () => { await api.post(`${base}/pages`, { build_type: "workflow", confirm: `enable pages for ${conn.full_name} from github actions` }); await mutate(); },
+            } : {
               title: "Enable GitHub Pages", label: "Enable Pages", target: [["Repository", conn.full_name], ["Publish from", `${branch}:${path}`]],
-              effect: "GitHub starts serving that branch as a public website and builds it on every push to the branch.",
-              run: async () => { await api.post(`${base}/pages`, { branch: branch.trim(), path, confirm: `enable pages for ${conn.full_name} from ${branch.trim()}:${path}` }); await mutate(); },
+              effect: "GitHub serves the files on that branch exactly as they are, on every push to it. Apps that need a build step (Vite, React, TypeScript) show a blank page this way; use GitHub Actions for those.",
+              run: async () => { await api.post(`${base}/pages`, { build_type: "legacy", branch: branch.trim(), path, confirm: `enable pages for ${conn.full_name} from ${branch.trim()}:${path}` }); await mutate(); },
             })}>Review and enable…</Button>
           </div>
           {!admin && <p className="text-xs text-amber">Changing Pages needs admin access to the repository.</p>}
@@ -640,8 +651,19 @@ export function PagesTab({ base, conn, ask }: Props) {
               run: async () => { await api.put(`${base}/pages`, { https_enforced: !site.https_enforced, confirm: `update pages for ${conn.full_name}: https=${site.https_enforced ? "off" : "on"}` }); await mutate(); },
             })}>{site.https_enforced ? "Stop enforcing HTTPS…" : "Enforce HTTPS…"}</Button>
             {site.build_type !== "workflow" && <Button disabled={!admin} onClick={() => ask({
+              title: "Publish with GitHub Actions", label: "Switch source",
+              target: [["Repository", conn.full_name], ["Source now", site.source ? `${site.source.branch}:${site.source.path}` : "a branch"], ["Source after", "GitHub Actions workflow"]],
+              effect: `GitHub stops serving the branch as-is and publishes what the Pages workflow builds instead. The live site stays as it is until that workflow (${PAGES_WORKFLOW}, which DevFactory writes for apps that run in the browser) runs on the default branch.`,
+              run: async () => { await api.put(`${base}/pages`, { build_type: "workflow", confirm: `update pages for ${conn.full_name}: build=workflow` }); await mutate(); },
+            })}>Build with GitHub Actions…</Button>}
+            {site.build_type !== "workflow" && <Button disabled={!admin} onClick={() => ask({
               title: "Deploy the site now", label: "Deploy", target: [["Repository", conn.full_name], ["Site", site.url], ["From", site.source ? `${site.source.branch}:${site.source.path}` : "the configured source"]],
               effect: "GitHub rebuilds the site from the latest commit on the source branch and replaces what is live.",
+              run: async () => { await api.post(`${base}/pages/builds`, { confirm: `deploy pages for ${conn.full_name}` }); setTimeout(() => void mutate(), 3000); },
+            })}>Deploy now…</Button>}
+            {site.build_type === "workflow" && <Button disabled={!admin} onClick={() => ask({
+              title: "Deploy the site now", label: "Deploy", target: [["Repository", conn.full_name], ["Site", site.url], ["Runs", `${PAGES_WORKFLOW} on ${conn.default_branch ?? "the default branch"}`]],
+              effect: "GitHub Actions builds the site from the latest commit on the default branch and replaces what is live. Progress shows under Actions.",
               run: async () => { await api.post(`${base}/pages/builds`, { confirm: `deploy pages for ${conn.full_name}` }); setTimeout(() => void mutate(), 3000); },
             })}>Deploy now…</Button>}
           </div>

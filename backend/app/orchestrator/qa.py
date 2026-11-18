@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 
 from sqlalchemy import select
@@ -13,6 +14,7 @@ from ..core.events import emit
 from ..core.logging import get_logger
 from ..execution.client import RunnerError, get_runner
 from ..models import Task, WorkflowExecution
+from ..services import pages_workflow
 from ..tools.base import ToolError
 from ..tools.shell import is_install_command
 from ..tools.testing import run_and_record
@@ -48,8 +50,9 @@ async def read_manifest(project_id: str, worktree: str = "main") -> tuple[dict |
     preview = data.get("preview") if isinstance(data.get("preview"), dict) else None
     if preview and not (isinstance(preview.get("command"), str) and isinstance(preview.get("port"), int)):
         preview = None
+    pages, pages_problem = pages_workflow.parse(data.get("pages"))
     return {"setup": commands("setup"), "test": commands("test"), "build": commands("build"),
-            "preview": preview}, None
+            "preview": preview, "pages": pages, "pages_problem": pages_problem}, None
 
 
 async def platform_verify(project_id: str) -> dict:
@@ -68,8 +71,12 @@ async def platform_verify(project_id: str) -> dict:
     else:
         if not manifest["test"]:
             problems.append(f"{MANIFEST} declares no test commands.")
+        if manifest["pages_problem"]:
+            problems.append(f"{MANIFEST}: {manifest['pages_problem']}")
+        pages = manifest["pages"]
         plan = [("setup", c) for c in manifest["setup"]] + [("tests", c) for c in manifest["test"]] \
-            + [("build", c) for c in manifest["build"]]
+            + [("build", c) for c in manifest["build"]] \
+            + [("build", c) for c in (pages["build"] if pages else []) if c not in manifest["build"]]
         async with main_locks[project_id]:
             for kind, command in plan:
                 install = kind == "setup" and cfg.network_policy != "off" and is_install_command(command)
@@ -94,11 +101,38 @@ async def platform_verify(project_id: str) -> dict:
                            payload={"command": command[:200], "kind": kind, "passed": rec["passed"], **c})
                 if not rec["passed"] and kind == "setup":
                     break  # nothing after a failed install is meaningful
+    if manifest and manifest["pages"] and steps and all(s["passed"] for s in steps):
+        if problem := await check_pages_output(project_id, manifest["pages"]["dir"]):
+            problems.append(problem)
     passed = not problems and bool(steps) and all(s["passed"] for s in steps)
     await emit("verification_passed" if passed else "verification_failed",
                "Platform verification passed" if passed else "Platform verification failed", project_id=project_id,
                payload={"steps": len(steps), "failed": sum(not s["passed"] for s in steps), "problems": problems})
     return {"passed": passed, "steps": steps, "problems": problems}
+
+
+# A root-relative URL ("/assets/x.js", "/src/main.tsx") resolves against the domain, but a project site on GitHub
+# Pages lives under /<repository>/, so such a page loads nothing and shows blank.
+_ROOT_URL_RE = re.compile(r"""\b(?:src|href)\s*=\s*["']/(?!/)([^"']*)""", re.I)
+
+
+async def check_pages_output(project_id: str, out_dir: str) -> str | None:
+    """Check the built site the way GitHub Pages will serve it."""
+    try:
+        html = (await get_runner().read_file(project_id, f"{out_dir}/index.html", "main"))["content"]
+    except RunnerError:
+        return (f'GitHub Pages: the "pages" build did not produce {out_dir}/index.html. "pages.dir" must name the '
+                "directory the build writes the static site to.")
+    bad = sorted({m.group(1) for m in _ROOT_URL_RE.finditer(html)})
+    if bad:
+        return (f"GitHub Pages: {out_dir}/index.html loads root-relative URLs ({', '.join('/' + b for b in bad[:4])}). "
+                "Pages serves a project site under /<repository>/, so these load nothing and the page is blank. "
+                "Build with relative asset URLs (Vite: `base: './'` or `vite build --base=./`) or prefix them with "
+                "the PAGES_BASE_PATH environment variable the workflow sets.")
+    if re.search(r"""src\s*=\s*["'][^"']*\.(?:tsx?|jsx)["']""", html):
+        return (f"GitHub Pages: {out_dir}/index.html loads TypeScript/JSX source directly, which browsers cannot run. "
+                '"pages.dir" must be the build output, not the source.')
+    return None
 
 
 def _failure_digest(report: dict) -> str:
