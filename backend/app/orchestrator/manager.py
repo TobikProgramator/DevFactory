@@ -150,13 +150,35 @@ async def cancel_idle(project_id: str) -> bool:
 
 async def recover_on_startup() -> None:
     """After a restart nothing is running: mark stale 'running' workflows interrupted and optionally resume."""
+    if await _recover_stale():
+        # A lock left by a process that just died lives on for up to LOCK_TTL. Look again once it has had time to
+        # expire; a workflow another live process drives keeps its lock alive through the heartbeat.
+        task = asyncio.create_task(_recover_later())
+        _recovery_tasks.add(task)
+        task.add_done_callback(_recovery_tasks.discard)
+
+
+_recovery_tasks: set[asyncio.Task] = set()
+
+
+async def _recover_later() -> None:
+    await asyncio.sleep(LOCK_TTL + 5)
+    try:
+        await _recover_stale()
+    except Exception as exc:  # noqa: BLE001 - recovery is best effort; never take the app down
+        log.warning("late_recovery_failed", error=str(exc))
+
+
+async def _recover_stale() -> int:
+    """Mark 'running' workflows that nothing drives as interrupted. Returns how many still hold a lock."""
     redis = get_redis()
     async with session_scope() as db:
         candidates = (await db.execute(select(WorkflowExecution).where(WorkflowExecution.status == "running"))
                       ).scalars().all()
-        # A live lock means another process is driving that workflow right now: it is not stale.
-        stale = [wf for wf in candidates
-                 if not await redis.exists(LOCK_KEY.format(project_id=str(wf.project_id)))]
+        candidates = [wf for wf in candidates if not is_running(str(wf.project_id))]
+        # A live lock means another process may be driving that workflow right now: it is not stale (yet).
+        locked = {wf.id for wf in candidates if await redis.exists(LOCK_KEY.format(project_id=str(wf.project_id)))}
+        stale = [wf for wf in candidates if wf.id not in locked]
         ids = [(str(wf.project_id), wf.id) for wf in stale]
         for wf in stale:
             wf.status, wf.pause_reason = "interrupted", "Backend restarted while the workflow was running"
@@ -174,6 +196,7 @@ async def recover_on_startup() -> None:
                 log.info("workflow_auto_resumed", project_id=project_id)
             except WorkflowConflict as exc:
                 log.warning("auto_resume_failed", project_id=project_id, error=str(exc))
+    return len(locked)
 
 
 async def shutdown() -> None:

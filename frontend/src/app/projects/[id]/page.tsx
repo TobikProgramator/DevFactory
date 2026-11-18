@@ -39,6 +39,15 @@ export default function ProjectPage() {
   const { data: reviews } = useSWR<Review[]>(`/projects/${id}/git/reviews`);
   const { data: gh } = useSWR<{ connection: { full_name: string } | null }>(`/projects/${id}/github`, { revalidateOnFocus: false });
   const { data: agents } = useSWR<AgentInfo[]>(`/agents?project_id=${id}`, { refreshInterval: 5000 });
+  const tabBar = React.useRef<HTMLElement>(null);
+  // Keep the selected tab visible in the strip on narrow screens. Only when the tab changes, and only sideways:
+  // scrolling it into view on every render pulled the whole page back to the top whenever live data refreshed.
+  React.useEffect(() => {
+    const bar = tabBar.current;
+    const on = bar?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!bar || !on || bar.scrollWidth <= bar.clientWidth) return;
+    bar.scrollTo({ left: on.offsetLeft - (bar.clientWidth - on.offsetWidth) / 2, behavior: "smooth" });
+  }, [tab, project != null]);
 
   if (error) return <ErrorNote error={error} />;
   if (!project) return <Loading />;
@@ -69,14 +78,13 @@ export default function ProjectPage() {
           </div>
           <WorkflowControls project={project} size="sm" />
         </div>
-        <nav aria-label="Project" className="mx-auto mt-3 flex max-w-[1440px] gap-1 overflow-x-auto [scrollbar-width:none]" role="tablist">
+        <nav ref={tabBar} aria-label="Project" className="mx-auto mt-3 flex max-w-[1440px] gap-1 overflow-x-auto [scrollbar-width:none]" role="tablist">
           {PROJECT_TABS.map((t) => {
             const Icon = TAB_ICON[t.id];
             const on = tab === t.id;
             const n = counts[t.id];
             return (
               <button key={t.id} role="tab" aria-selected={on} onClick={() => go(t.id)}
-                ref={on ? (el) => el?.scrollIntoView({ block: "nearest", inline: "nearest" }) : undefined}
                 className={cn("relative flex items-center gap-1.5 whitespace-nowrap rounded-t-md px-3 pb-2.5 pt-2 text-sm transition-colors",
                   on ? "font-semibold text-ink" : "text-muted hover:text-ink")}>
                 <Icon className={cn("h-4 w-4", on ? "text-ink" : "text-faint")} aria-hidden />

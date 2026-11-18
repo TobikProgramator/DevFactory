@@ -346,3 +346,33 @@ def test_change_round_naming_and_request_block():
     placeholder = NS(name="Imp", requirements=[], description="Imported from the GitHub repository a/b. Describe the change you want before starting the workflow.")
     assert "Describe the change you want" not in client_request(placeholder, "Add sub()")
     assert "<change_request>" not in client_request(project)
+
+
+async def test_a_workflow_orphaned_by_a_quick_restart_is_recovered_once_its_lock_expires():
+    from app.core.redis import get_redis
+    from app.models import WorkflowExecution
+    from app.orchestrator import manager
+
+    async with session_scope() as db:
+        p = Project(name="Orphan", slug=f"orphan-{uuid.uuid4().hex[:8]}", description="d")
+        db.add(p)
+        await db.flush()
+        wf = WorkflowExecution(project_id=p.id, status="running", phase="implementation")
+        db.add(wf)
+        await db.flush()
+        pid, wf_id = str(p.id), wf.id
+    key = manager.LOCK_KEY.format(project_id=pid)
+    # The process that held the lock has just died, but its lock has not expired yet.
+    await get_redis().set(key, "dead-process", ex=manager.LOCK_TTL)
+    try:
+        assert await manager._recover_stale() >= 1
+        async with session_scope() as db:
+            assert (await db.get(WorkflowExecution, wf_id)).status == "running"
+        await get_redis().delete(key)  # what the lock's expiry does; the late re-check then finds the orphan
+        await manager._recover_stale()
+        async with session_scope() as db:
+            wf = await db.get(WorkflowExecution, wf_id)
+            assert wf.status == "interrupted" and "restarted" in wf.pause_reason
+            assert (await db.get(Project, uuid.UUID(pid))).status == "interrupted"
+    finally:
+        await get_redis().delete(key)
