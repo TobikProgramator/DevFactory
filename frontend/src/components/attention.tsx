@@ -14,7 +14,7 @@ import { TaskActions } from "./task-actions";
 import { Button, Empty, ErrorNote, Field, Loading, Modal, Notice } from "./ui/primitives";
 
 export type AttentionItem = {
-  id: string; kind: "task" | "workflow" | "verification" | "issue" | "approval"; severity: "action" | "info";
+  id: string; kind: "task" | "workflow" | "verification" | "issue" | "approval" | "pricing"; severity: "action" | "info";
   title: string; headline: string; explanation: string; tried: string[]; actions: string[];
   task_id?: string; task_key?: string; status?: string; role?: string; question?: string | null; has_branch?: boolean;
   detail?: string; gate?: string; project_id?: string; project_name?: string;
@@ -78,6 +78,7 @@ function AttentionCard({ item, projectId }: { item: AttentionItem; projectId?: s
           <div className="flex flex-wrap gap-1.5">
             {(item.actions.includes("resume") || item.actions.includes("approve_gate")) && <ResumeButton projectId={projectId} approve={item.actions.includes("approve_gate")} />}
             {item.actions.includes("fix") && <AskForFix projectId={projectId} preset={item.explanation} source={item.detail ?? item.title} label="Fix this…" />}
+            {item.actions.includes("pricing") && <Link href="/settings?section=ai" className="text-sm font-semibold text-accent hover:underline">Set the price</Link>}
           </div>
         ) : null}
       </div>

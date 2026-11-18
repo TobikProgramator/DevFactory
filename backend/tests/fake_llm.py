@@ -74,6 +74,22 @@ def implement(key: str, brief: str, step: int) -> list[dict]:
                   [call("complete_task", status="done", summary="Fixed add(): it subtracted instead of adding.",
                         verification="python -m pytest -q passed (2 tests).", files_changed=["calc.py"])]],
     }
+    if key == "T-002":
+        # Works in two stretches: the first writes the test and hands over, a fresh one finishes from the note.
+        if "continuing this task in a fresh stretch" not in brief:
+            script = [[call("write_file", path="tests/test_add.py", content=TEST_ADD)],
+                      [call("complete_task", status="continue", summary="Wrote the addition test; notes still to do.",
+                            verification="Not run yet: the test file is written.",
+                            handoff={"done": "tests/test_add.py covers add().",
+                                     "remaining": "Write NOTES.md with the QA notes, then run python -m pytest -q.",
+                                     "files": ["tests/test_add.py"]})]]
+        else:
+            state["handoff_brief"] = brief
+            script = [[call("write_file", path="NOTES.md", content="notes from qa\n")],
+                      [call("run_tests", command="python -m pytest -q")],
+                      [call("complete_task", status="done", summary="Added a test for add() and QA notes.",
+                            verification="Ran python -m pytest -q (see recorded execution).")]]
+        return script[min(step, len(script) - 1)]
     if key == "T-003" and "This is attempt" in brief:
         return [[call("edit_file", path="README.md", old_text="A tiny calculator.\n",
                       new_text="A tiny calculator.\n\nRun tests with `python -m pytest -q`.\n")],

@@ -21,6 +21,7 @@ from ..core.redis import get_redis
 from ..execution.client import RunnerError, get_runner
 from ..models import AgentRun, Artifact, MergeReview, Project, Task, TaskDependency, User, WorkflowExecution
 from ..orchestrator import manager
+from ..providers import pricing
 from ..orchestrator.state import main_locks
 from ..orchestrator.tasks import WAITING_ON_PERSON, merge_for_person, request_fix
 from ..services.readiness import workflow_readiness
@@ -455,6 +456,16 @@ async def attention_items(db: AsyncSession, project: Project) -> list[dict]:
                 items.append({"kind": "issue", "severity": "info", "title": "Known issue",
                               "headline": "Open after delivery", "explanation": str(issue)[:800], "tried": [],
                               "actions": ["fix"]})
+    recent = (await db.execute(select(AgentRun.model).where(AgentRun.project_id == project.id, AgentRun.model.is_not(None))
+                               .order_by(AgentRun.created_at.desc()).limit(200))).scalars().all()
+    unpriced = sorted({m for m in recent if pricing.lookup(m) is None})
+    if unpriced:
+        items.append({"kind": "pricing", "severity": "info", "title": f"No price set for {', '.join(unpriced)}",
+                      "headline": "Costs unknown",
+                      "explanation": "Without a price, every cost shows as unknown and dollar budgets cannot stop "
+                                     "anything; only token budgets apply. Enter the model's price per million tokens "
+                                     "under Settings → AI & models → Pricing.",
+                      "tried": [], "actions": ["pricing"], "models": unpriced})
     for i, it in enumerate(items):
         it["id"] = f"{it['kind']}:{it.get('task_id') or it.get('gate') or i}"
     return items

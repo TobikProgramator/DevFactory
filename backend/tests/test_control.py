@@ -306,3 +306,14 @@ async def test_a_new_round_supersedes_everything_the_last_one_left_unfinished(cl
     finally:
         manager._running.pop(str(pid), None)
         await get_redis().delete(manager.LOCK_KEY.format(project_id=str(pid)))
+
+
+async def test_a_model_without_a_price_is_flagged_because_dollar_budgets_cannot_work(client):
+    pid, _ = await _project()
+    async with session_scope() as db:
+        agent = (await db.execute(select(Agent).where(Agent.role == "tech_lead"))).scalar_one()
+        db.add_all([AgentRun(project_id=pid, agent_id=agent.id, agent_role="tech_lead", purpose="plan", model=m,
+                             status="completed", activity="idle") for m in ("gpt-6-luna", "claude-haiku-4-5")])
+    items = (await client.get(f"/api/projects/{pid}/attention")).json()
+    flagged = [i for i in items if i["kind"] == "pricing"]
+    assert len(flagged) == 1 and flagged[0]["models"] == ["gpt-6-luna"], items

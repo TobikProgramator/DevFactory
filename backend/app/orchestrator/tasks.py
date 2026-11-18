@@ -25,8 +25,13 @@ TERMINAL_BAD = {"failed", "blocked", "cancelled"}
 SATISFIED = {"done", "dropped"}
 # How often the Tech Lead may step in on one stuck task before it is left failed or blocked.
 MAX_ESCALATIONS = 2
-# Steps an engineer may take, by task size. The agent's own setting still applies when it is higher.
-TURNS_BY_COMPLEXITY = {"S": 40, "M": 80, "L": 140}
+# Engineers work in stretches. Every step re-sends the whole conversation, so cost grows with the square of a
+# run's length; a stretch ends with a hand-off note and the next one starts fresh from the brief, the note and the
+# files on the branch. Hand-offs are progress, not failed attempts.
+STRETCH_TURNS = 40
+MAX_STRETCHES = 8
+# Engineers on small and medium tasks never need git: the platform commits, and the reviewer gets the diff.
+NO_GIT = {"git_status", "git_diff", "git_log", "git_commit"}
 # A task may start while the tasks it depends on are implemented but not yet merged: in review, or themselves
 # waiting for theirs. It builds on their branches, and waits for them to be merged before its own review.
 EARLY_START = {"in_review", "waiting", "awaiting_merge"}
@@ -159,13 +164,13 @@ def working_style(complexity: str | None, *, has_files: bool, design_docs: bool)
             "and call complete_task. The platform commits your work.")
 
 
-async def preload_files(project_id: str, task: Task) -> dict[str, str]:
-    """The files the planner named for a small or medium task, read from its branch, so the engineer starts with
-    them in hand instead of spending a round trip on each. Large tasks explore for themselves."""
-    if (task.complexity or "M").upper() == "L" or not task.relevant_files:
+async def preload_files(project_id: str, task: Task, paths: list[str] | None = None) -> dict[str, str]:
+    """The files the planner named for a small or medium task (or the ones a hand-off names), read from its branch,
+    so the engineer starts with them in hand instead of spending a round trip on each."""
+    if paths is None and ((task.complexity or "M").upper() == "L" or not task.relevant_files):
         return {}
     runner, out, total = get_runner(), {}, 0
-    for path in list(dict.fromkeys(task.relevant_files))[:PRELOAD_FILES]:
+    for path in list(dict.fromkeys(paths if paths is not None else task.relevant_files))[:PRELOAD_FILES]:
         try:
             content = (await runner.read_file(project_id, path, task.worktree)).get("content")
         except RunnerError:
@@ -178,7 +183,7 @@ async def preload_files(project_id: str, task: Task) -> dict[str, str]:
 
 
 def task_brief(task: Task, dep_notes: list[str], conflicts: list[str], files: dict[str, str] | None = None,
-               design_docs: bool = True) -> str:
+               design_docs: bool = True, handoff: str | None = None) -> str:
     criteria = "\n".join(f"- {c}" for c in task.acceptance_criteria) or "- (none given)"
     names = ", ".join(task.relevant_files) or "not specified"
     parts = [
@@ -195,11 +200,30 @@ def task_brief(task: Task, dep_notes: list[str], conflicts: list[str], files: di
         parts.append("IMPORTANT: main was merged into your branch and these files contain conflict markers "
                      "(<<<<<<< / ======= / >>>>>>>). Resolve every conflict keeping both sides' intent, make sure "
                      "the code works, then commit:\n" + "\n".join(f"- {c}" for c in conflicts))
+    if handoff:
+        parts.append("You are continuing this task in a fresh stretch. The previous stretch committed its work on "
+                     "this branch and left this hand-off; trust it, do not redo what it says is done, and start with "
+                     f"the next step it names:\n<handoff>\n{handoff}\n</handoff>")
     if task.review_feedback:
         parts.append(f"This is attempt {task.iterations}. Your previous submission was not accepted:\n"
                      f"<feedback>\n{task.review_feedback}\n</feedback>\nYour earlier work is still on this "
                      "branch. Address every point, re-verify, and submit again.")
     return "\n\n".join(parts)
+
+
+WRAP_UP = ("You have {remaining} steps left in this stretch. If the task is finished, verify and call complete_task "
+           "with status 'done'. If not, do not rush: commit nothing yourself, and call complete_task with status "
+           "'continue' and a hand-off (what is done, exactly what remains with the next step first, the files to "
+           "open first, and anything learned). A fresh stretch continues from your branch with only the brief and "
+           "your hand-off, so make it complete.")
+
+
+def format_handoff(report: dict) -> tuple[str, list[str]]:
+    h = report.get("handoff") or {}
+    text = f"Done so far: {h.get('done', '')}\nRemaining: {h.get('remaining', '')}"
+    if h.get("notes"):
+        text += f"\nNotes: {h['notes']}"
+    return text, [f for f in (h.get("files") or []) if isinstance(f, str)][:8]
 
 
 def review_brief(task: Task, report: dict, diff: dict) -> str:
@@ -244,7 +268,9 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
     """Drive one task through implement → review → merge, with bounded retries."""
     runner = get_runner()
     pid = uuid.UUID(project_id)
-    extended = False  # whether running out of steps has already been forgiven in this run
+    stretches = 0  # hand-offs so far in this run of the task
+    handoff: str | None = None
+    handoff_files: list[str] | None = None
     while True:
         async with session_scope() as db:
             task = await db.get(Task, task_id)
@@ -326,14 +352,17 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
                    payload={"key": task.key, "attempt": task.iterations})
 
         rnd = await round_of(wf_id)
-        files = await preload_files(project_id, task) if not conflicts else {}
+        files = await preload_files(project_id, task, handoff_files) if not conflicts else {}
+        small = (task.complexity or "M").upper() in ("S", "M")
+        tools = (set(ROLES[task.agent_role].tools) - NO_GIT) if small else None
         async with _global_slots:
             outcome = await run_agent(project_id=project_id, role=task.agent_role, purpose="implement",
                                       brief=task_brief(task, dep_notes, conflicts, files,
-                                                       design_docs=rnd.needs("software_architect")), ctx=ctx,
-                                      result_tool=results.COMPLETE_TASK, workflow_id=wf_id,
-                                      effort=effort_for(task.complexity, task.iterations),
-                                      min_turns=TURNS_BY_COMPLEXITY.get((task.complexity or "M").upper(), 80))
+                                                       design_docs=rnd.needs("software_architect"), handoff=handoff),
+                                      ctx=ctx, result_tool=results.COMPLETE_TASK, workflow_id=wf_id,
+                                      effort=effort_for(task.complexity, task.iterations), tool_subset=tools,
+                                      turn_budget=STRETCH_TURNS, wrap_up=WRAP_UP)
+        handoff, handoff_files = None, None
         try:
             await commit_worktree(ctx, f"{task.key}: {task.title}")
         except RunnerError as exc:  # unresolved conflict markers left behind
@@ -354,21 +383,37 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
                                 review_feedback="Conflict markers are still present in: " + ", ".join(files))
                 continue
         if not outcome.ok or not outcome.result:
-            out_of_steps = (outcome.error or "").startswith("Turn limit") and not extended
-            async with session_scope() as db:
-                t = await db.get(Task, task_id)
-                t.status = "changes_requested"
-                t.review_feedback = (
-                    "You ran out of steps before finishing. Everything you did is committed on this branch: look at "
-                    "what is there, finish what is missing, verify, and call complete_task. Work in larger steps "
-                    "(several files or commands per turn)." if out_of_steps else
-                    f"The previous attempt ended without a result ({outcome.error}). Continue from the work "
-                    "already on the branch.")
-                if out_of_steps:
-                    t.iterations = max(0, t.iterations - 1)  # progress, not a failure: once per run
-            extended = extended or out_of_steps
+            out_of_steps = (outcome.error or "").startswith("Turn limit") and stretches < MAX_STRETCHES
+            if out_of_steps:
+                # The stretch ended without a hand-off; the next one reads the branch instead of a note.
+                stretches += 1
+                handoff = ("The previous stretch ran out of steps without writing a hand-off. Everything it did is "
+                           "committed on this branch: look at what is there (the files named in the task first), "
+                           "then finish what is missing.")
+                async with session_scope() as db:
+                    t = await db.get(Task, task_id)
+                    t.status, t.iterations = "changes_requested", max(0, t.iterations - 1)  # progress, not a failure
+                await emit("task_handoff", f"{task.key}: stretch {stretches} ended without a hand-off; continuing "
+                           "fresh from the branch", project_id=project_id, agent_role=task.agent_role, task_id=task_id)
+                continue
+            await _set_task(task_id, status="changes_requested",
+                            review_feedback=f"The previous attempt ended without a result ({outcome.error}). "
+                                            "Continue from the work already on the branch.")
             continue
         report = outcome.result
+        if report["status"] == "continue":
+            if stretches < MAX_STRETCHES:
+                stretches += 1
+                handoff, handoff_files = format_handoff(report)
+                async with session_scope() as db:
+                    t = await db.get(Task, task_id)
+                    t.status, t.iterations = "changes_requested", max(0, t.iterations - 1)  # a hand-off, not an attempt
+                    t.result_summary = report.get("summary")
+                await emit("task_handoff", f"{task.key}: stretch {stretches} handed over — "
+                           f"{(report.get('handoff') or {}).get('remaining', '')[:180]}", project_id=project_id,
+                           agent_role=task.agent_role, task_id=task_id)
+                continue
+            report = {**report, "status": "done"}  # out of stretches: review what there is
         if report["status"] == "blocked":
             await _set_task(task_id, result_summary=report.get("summary"))
             await emit("task_blocked", f"{task.key} reports a blocker: {(report.get('blocker') or '')[:200]}",

@@ -135,6 +135,12 @@ async def test_full_autonomous_pipeline(scripted_provider):
         assert tasks["R1-01"].type == "bugfix" and tasks["R1-01"].created_by_role == "tech_lead"
         assert tasks["T-003"].iterations >= 2, "review rejection must cost an iteration"
         assert tasks["T-001"].iterations == 1, "an interrupted task must not be executed twice after resume"
+        # T-002 worked in two stretches: the hand-off is not an attempt, and the fresh stretch got the note.
+        t2_runs = [r for r in runs if r.task_id == tasks["T-002"].id and r.purpose == "implement"]
+        assert "task_handoff" in events and len(t2_runs) == tasks["T-002"].iterations + 1, \
+            (len(t2_runs), tasks["T-002"].iterations)
+        assert "Write NOTES.md with the QA notes" in fake_llm.state["handoff_brief"]
+        assert "tests/test_add.py" in fake_llm.state["handoff_brief"]  # the hand-off's files came preloaded
         assert {"prd", "architecture", "design_spec", "plan", "security_report", "test_report",
                 "delivery_summary"} <= artifacts
 

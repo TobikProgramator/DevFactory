@@ -115,7 +115,7 @@ async def _set_activity(run_id: uuid.UUID, project_id: str, role: str, activity:
 
 
 KEEP_RECENT = 8          # the latest messages stay exactly as they were
-COMPACT_AT = 160_000     # characters of history (roughly 40k tokens) before older turns are shortened
+COMPACT_AT = 80_000      # characters of history (roughly 20k tokens) before older turns are shortened
 BIG_INPUT = 600          # a tool argument longer than this (a whole file being written) is summarised
 
 
@@ -161,7 +161,7 @@ async def run_agent(*, project_id: str, role: str, purpose: str, brief: str, ctx
                     result_tool: ResultTool | None, workflow_id: uuid.UUID | None = None,
                     tool_subset: set[str] | None = None, use_tools: bool = True,
                     counterpart: str | None = None, effort: str | None = None,
-                    min_turns: int | None = None) -> AgentOutcome:
+                    turn_budget: int | None = None, wrap_up: str | None = None) -> AgentOutcome:
     """Run one agent to completion. Never fabricates output: every failure mode is a distinct status."""
     pid = uuid.UUID(project_id)
     async with session_scope() as db:
@@ -183,8 +183,8 @@ async def run_agent(*, project_id: str, role: str, purpose: str, brief: str, ctx
         db.add(run)
         await db.flush()
         run_id = run.id
-        # Bigger tasks need more steps; the agent's own setting still applies when it is higher.
-        max_turns, max_tokens = max(cfg.max_turns, min_turns or 0), cfg.max_tokens
+        # A caller that works in stretches sets the length of one; otherwise the agent's own setting applies.
+        max_turns, max_tokens = (turn_budget or cfg.max_turns), cfg.max_tokens
         # An effort set on the agent is the person's choice and wins; otherwise the caller's suggestion (scaled
         # to how hard the task is) applies.
         temperature, effort = cfg.temperature, cfg.effort or effort
@@ -290,7 +290,8 @@ async def run_agent(*, project_id: str, role: str, purpose: str, brief: str, ctx
             notes.append(f"[message from the person you work for] {text}\nTake this into account from now on.")
             await transcript.add("user", "message", text, from_role="user", to_role=role)
         if final is None and remaining in (5, 2) and result_tool:
-            notes.append(f"[platform] You have {remaining} model turns left in this run. Wrap up and call "
+            notes.append(f"[platform] {wrap_up.format(remaining=remaining)}" if wrap_up else
+                         f"[platform] You have {remaining} model turns left in this run. Wrap up and call "
                          f"`{result_tool.name}` with an honest account of what is done and what is not.")
         if notes:
             tool_msg["note"] = "\n\n".join(notes)

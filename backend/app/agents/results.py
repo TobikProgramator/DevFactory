@@ -162,17 +162,37 @@ CHANGE_PLAN = ResultTool(ToolSpec(
          ["size", "reason"])),
     extra_check=_check_change_plan)
 
+def _check_complete(a: dict[str, Any]) -> str | None:
+    if a["status"] == "blocked" and not (a.get("blocker") or "").strip():
+        return "blocker is required when status is 'blocked'"
+    if a["status"] == "continue":
+        h = a.get("handoff") or {}
+        if not (h.get("done") or "").strip() or not (h.get("remaining") or "").strip():
+            return "handoff.done and handoff.remaining are required when status is 'continue'"
+    return None
+
+
 COMPLETE_TASK = ResultTool(ToolSpec(
-    "complete_task", "Report the outcome of your task. Call once when the work is finished or you are blocked.",
-    _obj({"status": {"type": "string", "enum": ["done", "blocked"]},
+    "complete_task", "Report the outcome of your task: done, blocked, or continue (hand the rest to a fresh stretch).",
+    _obj({"status": {"type": "string", "enum": ["done", "blocked", "continue"],
+                     "description": "continue: the task is not finished and you are handing over to a fresh stretch "
+                                    "of work on the same branch, which starts from the brief and your hand-off only."},
           "summary": {"type": "string", "minLength": 20, "description": "What you built or changed, and why."},
           "verification": {"type": "string", "minLength": 10,
                            "description": "Exactly which commands/tests/browser checks you ran and their results."},
           "files_changed": STR_LIST,
-          "blocker": {"type": "string", "description": "Required when status is 'blocked'."}},
+          "blocker": {"type": "string", "description": "Required when status is 'blocked'."},
+          "handoff": _obj({"done": {"type": "string", "description": "What is finished and working (committed)."},
+                           "remaining": {"type": "string", "description": "Exactly what is left, in order, with the "
+                                                                          "next concrete step first."},
+                           "files": {"type": "array", "items": STR, "maxItems": 8,
+                                     "description": "The files the next stretch needs open first."},
+                           "notes": {"type": "string", "description": "Anything learned that saves time: commands "
+                                                                      "that work, pitfalls, decisions made."}},
+                          ["done", "remaining"])},
          ["status", "summary", "verification"])),
-    extra_check=lambda a: "blocker is required when status is 'blocked'"
-    if a["status"] == "blocked" and not (a.get("blocker") or "").strip() else None)
+    extra_check=_check_complete)
+
 
 def unblock_tool(can_ask: bool) -> ResultTool:
     decisions = ["retry", "drop"] + (["ask"] if can_ask else [])
