@@ -1,8 +1,13 @@
 /** @type {import('next').NextConfig} */
 const backend = process.env.BACKEND_URL || "http://localhost:8000";
+const staticExport = process.env.GITHUB_PAGES === "true";
+const basePath = process.env.NEXT_PUBLIC_BASE_PATH || "";
 
 const nextConfig = {
-  output: "standalone",
+  output: staticExport ? "export" : "standalone",
+  basePath,
+  trailingSlash: staticExport,
+  images: staticExport ? { unoptimized: true } : undefined,
   reactStrictMode: true,
   poweredByHeader: false,
   // Sandbox commands and verification runs can legitimately take minutes.
