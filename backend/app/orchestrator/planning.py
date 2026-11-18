@@ -301,6 +301,46 @@ def scope_keys(items: list[dict], prefix: str) -> list[dict]:
             for t in items]
 
 
+TASK_WEIGHT = {"S": 1, "M": 2, "L": 4}
+
+
+def plan_shape(tasks: list[dict]) -> dict:
+    """How parallel a plan is. `critical` is the longest chain of dependent tasks, weighted by size, and `total` the
+    weight of all tasks; with enough agents the plan takes about `critical`, and one agent at a time takes `total`."""
+    weight = {t["key"]: TASK_WEIGHT.get(str(t.get("complexity") or "M").upper(), 2) for t in tasks}
+    deps = {t["key"]: [d for d in t.get("depends_on") or [] if d in weight] for t in tasks}
+    memo: dict[str, int] = {}
+
+    def chain(key: str, seen: frozenset = frozenset()) -> int:
+        if key in memo:
+            return memo[key]
+        if key in seen:  # a cycle; the plan validator rejects these, so just stop here
+            return 0
+        memo[key] = weight[key] + max((chain(d, seen | {key}) for d in deps[key]), default=0)
+        return memo[key]
+
+    critical = max((chain(k) for k in weight), default=0)
+    total = sum(weight.values())
+    return {"tasks": len(tasks), "critical": critical, "total": total,
+            "speedup": round(total / critical, 2) if critical else 1.0,
+            "large": [k for k, w in weight.items() if w >= 4]}
+
+
+def too_serial(shape: dict) -> bool:
+    """Four or more tasks whose longest chain is most of the work: agents would mostly wait for each other."""
+    return shape["tasks"] >= 4 and shape["critical"] > 0.6 * shape["total"]
+
+
+def reshape_request(shape: dict) -> str:
+    return (f"Your previous plan had {shape['tasks']} tasks, but its longest chain of dependent tasks carried "
+            f"{shape['critical']} of their {shape['total']} units of work (S=1, M=2, L=4). Tasks in a chain run one "
+            "after another, so most of the team would sit idle. Restructure it for parallel work: one small "
+            "skeleton task first if the others need a shared structure, then tasks that depend only on that "
+            "skeleton (or on nothing) and own separate files, joined by the contracts in the architecture. "
+            + (f"Split the large tasks ({', '.join(shape['large'])}) into independent parts. " if shape["large"] else "")
+            + "Keep a dependency only where a task truly cannot be written until another one exists.")
+
+
 async def phase_planning(project_id: str, wf_id: uuid.UUID) -> None:
     pid = uuid.UUID(project_id)
     rnd = await round_of(wf_id)
@@ -311,7 +351,8 @@ async def phase_planning(project_id: str, wf_id: uuid.UUID) -> None:
         if (await db.execute(planned)).scalar_one():
             return
     project, cfg = await load_project(project_id)
-    for _ in range(2):
+    reshape = ""
+    for _ in range(3):
         prd = await _document(project_id, "prd", rnd)
         arch = await _document(project_id, "architecture", rnd)
         design = await _document(project_id, "design_spec", rnd)
@@ -334,11 +375,11 @@ async def phase_planning(project_id: str, wf_id: uuid.UUID) -> None:
             "the project actually has services, configuration or an API to document.\n"
             "- Each engineer writes the tests for what they build, in the same task. Do not create separate "
             "tasks for tests, QA or verification, except at most one end-to-end check that no single task "
-            "owns. Do not create a task only for scaffolding or tooling: the first task that needs the project "
-            "structure creates it.\n"
-            "- Use as few tasks as the work allows. Every task costs a review and a merge, so split only where "
-            "it lets engineers work at the same time or where different specialists are needed. Tasks should "
-            "each fit one focused session. Keys: T-001, T-002...\n\n")
+            "owns. Do not create a task only for tooling. A shared skeleton task is right only when it lets the "
+            "feature tasks start in parallel; keep it small (S).\n"
+            "- Every task costs a review and a merge, so split where it lets engineers work at the same time or "
+            "where different specialists are needed, and not otherwise. Tasks should each fit one focused "
+            "session. Keys: T-001, T-002...\n\n")
         brief = (
             ("Review the requirements and the technical design of this change, then produce the implementation "
              "plan for it. " + CHANGE_RULES + "\n\n" if rnd.is_change else
@@ -354,13 +395,18 @@ async def phase_planning(project_id: str, wf_id: uuid.UUID) -> None:
             + ", ".join(f"{r} ({ROLES[r].name})" for r in results.BUILDER_ROLES) + ".\n"
             "- Each task is implemented by one agent on its own git branch and merged after your review, so "
             "make tasks self-contained, with explicit file ownership, and state the contracts they must honour.\n"
-            "- Use `depends_on` for real ordering constraints. Tasks without dependencies between them run in "
-            "parallel, so do not let parallel tasks create or edit the same files. Start with scaffolding "
-            "tasks that later tasks depend on.\n"
+            "- Plan for parallel work: several agents build at the same time, and tasks without dependencies "
+            "between them run together. Use `depends_on` only where a task truly cannot be written until another "
+            "exists; a task may start while the task it depends on is still in review. Parallel tasks must not "
+            "create or edit the same files. If several tasks need a shared project structure, make the first "
+            "task a small skeleton (complexity S: package and config files, the folder layout, the shared types "
+            "and interfaces from the architecture, stub modules) and let the feature tasks depend only on it. "
+            "Prefer several M tasks to one L task; a long chain of dependent tasks is slow.\n"
             + scope +
             f"{client_request(project, rnd.request)}\n\n<prd>\n{prd.content if prd else NOT_WRITTEN}\n</prd>\n\n"
             f"<architecture>\n{arch.content if arch else NOT_WRITTEN}\n</architecture>\n\n"
-            f"<design_spec>\n{(design.content if design else NOT_WRITTEN)[:30000]}\n</design_spec>")
+            f"<design_spec>\n{(design.content if design else NOT_WRITTEN)[:30000]}\n</design_spec>"
+            + (f"\n\n<plan_feedback>\n{reshape}\n</plan_feedback>" if reshape else ""))
         outcome = await run_agent(project_id=project_id, role="tech_lead", purpose="plan", brief=brief,
                                   ctx=make_ctx(project_id, cfg, "tech_lead"), result_tool=results.PLAN,
                                   workflow_id=wf_id, tool_subset={"read_document", "list_dir", "read_file"})
@@ -375,16 +421,25 @@ async def phase_planning(project_id: str, wf_id: uuid.UUID) -> None:
             await phase_design(project_id, wf_id, feedback=revision)
             await checkpoint(wf_id, "planning", "architecture revised", {"architecture_revised": True})
             continue
+        shape = plan_shape(plan["tasks"])
+        if too_serial(shape) and not reshape:
+            # One chance to restructure a plan whose tasks would mostly wait for each other.
+            reshape = reshape_request(shape)
+            await emit("plan_reshape_requested", f"Plan is mostly sequential ({shape['critical']} of {shape['total']} "
+                       "units in one chain); asking the Tech Lead to restructure it for parallel work",
+                       project_id=project_id, agent_role="tech_lead", payload=shape)
+            continue
         plan["tasks"] = scope_keys(plan["tasks"], rnd.prefix)
         md = plan_markdown(plan)
         plan_path = rnd.doc_path("docs/IMPLEMENTATION_PLAN.md")
         await save_artifact(project_id, "plan", "Implementation Plan", md, "tech_lead",
-                            path=plan_path, data={"task_count": len(plan["tasks"])})
+                            path=plan_path, data={"task_count": len(plan["tasks"]), "shape": shape})
         await commit_to_main(project_id, {plan_path: md + "\n"},
                              "docs: add implementation plan" + (f" for change {rnd.number}" if rnd.is_change else ""),
                              "tech_lead")
         await create_tasks(project_id, plan["tasks"], "tech_lead")
-        await emit("plan_approved", f"Tech Lead approved the plan with {len(plan['tasks'])} tasks",
-                   project_id=project_id, agent_role="tech_lead")
+        await emit("plan_approved", f"Tech Lead approved the plan with {len(plan['tasks'])} tasks"
+                   + (f" (up to {shape['speedup']}x faster than one at a time)" if shape["speedup"] > 1 else ""),
+                   project_id=project_id, agent_role="tech_lead", payload=shape)
         return
     raise WorkflowFailure("planning did not converge")

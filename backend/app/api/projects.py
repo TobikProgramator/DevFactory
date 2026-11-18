@@ -52,7 +52,7 @@ async def project_summaries(db: AsyncSession, projects: list[Project]) -> list[d
                                         else "attention" if p.status in ("paused", "interrupted") else "healthy")
         out.append({**ProjectOut.model_validate(p).model_dump(mode="json"),
                     "tasks": {"total": total, "done": c.get("done", 0), "failed": bad,
-                              "active": c.get("in_progress", 0) + c.get("in_review", 0), "by_status": c},
+                              "active": c.get("in_progress", 0) + c.get("in_review", 0) + c.get("waiting", 0), "by_status": c},
                     "workflow": {"status": wf.status, "phase": wf.phase, "pause_reason": wf.pause_reason,
                                  "error": wf.error} if wf else None,
                     "usage": {"cost_usd": float(cost) if cost is not None else None, "tokens": int(tokens),

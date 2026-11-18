@@ -21,8 +21,12 @@ from .state import WorkflowPause, load_project, main_locks, make_ctx, now, raise
 
 log = get_logger("orchestrator.tasks")
 TERMINAL_BAD = {"failed", "blocked", "cancelled"}
-# Global cap on simultaneously running builder agents across all projects (Settings → Limits).
-_global_slots = asyncio.Semaphore(4)
+# A task may start while the tasks it depends on are implemented but not yet merged: in review, or themselves
+# waiting for theirs. It builds on their branches, and waits for them to be merged before its own review.
+EARLY_START = {"in_review", "waiting"}
+WAIT_POLL_SECONDS = 3.0
+# Global cap on simultaneously running agents across all projects (Settings → Limits).
+_global_slots = asyncio.Semaphore(8)
 
 
 def set_global_concurrency(n: int) -> None:
@@ -55,12 +59,35 @@ async def refresh_ready(project_id: str) -> None:
                     t.status, t.error = "blocked", "A task this one depends on did not complete."
                     blocked.append(t)
                     changed = True
-                elif all(s == "done" for s in states):
+                elif all(s == "done" or s in EARLY_START for s in states):
                     t.status = "ready"
                     changed = True
     for t in blocked:
         await emit("task_blocked", f"{t.key} blocked: dependency did not complete", project_id=project_id,
                    agent_role=t.agent_role, task_id=t.id)
+
+
+async def _dependencies(task_id: uuid.UUID) -> list[Task]:
+    async with session_scope() as db:
+        dep_ids = (await db.execute(select(TaskDependency.depends_on_id)
+                                    .where(TaskDependency.task_id == task_id))).scalars().all()
+        if not dep_ids:
+            return []
+        return list((await db.execute(select(Task).where(Task.id.in_(dep_ids)))).scalars())
+
+
+async def wait_for_dependencies(project_id: str, task_id: uuid.UUID) -> bool:
+    """Wait until every task this one builds on is merged. False when one of them will never be."""
+    while True:
+        deps = await _dependencies(task_id)
+        if any(d.status in TERMINAL_BAD for d in deps):
+            return False
+        if all(d.status == "done" for d in deps):
+            return True
+        stop = await stop_requested(project_id)
+        if stop:
+            raise WorkflowPause(f"{stop} requested", status="interrupted")
+        await asyncio.sleep(WAIT_POLL_SECONDS)
 
 
 async def claim_ready(project_id: str, limit: int) -> list[Task]:
@@ -225,9 +252,12 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
                 failed = False
             dep_ids = (await db.execute(select(TaskDependency.depends_on_id)
                                         .where(TaskDependency.task_id == task_id))).scalars().all()
+            deps = list((await db.execute(select(Task).where(Task.id.in_(dep_ids)))).scalars()) if dep_ids else []
             dep_notes = [f"- {d.key} {d.title}: {(d.result_summary or '')[:400]}"
-                         for d in (await db.execute(select(Task).where(Task.id.in_(dep_ids)))).scalars()] \
-                if dep_ids else []
+                         + ("" if d.status == "done" else " (implemented and in review, not merged yet: its code is "
+                            "on your branch, and may still change slightly if the review asks for fixes)")
+                         for d in deps]
+            early = [(d.key, d.branch) for d in deps if d.status != "done" and d.branch]
         if failed:
             await emit("task_failed", f"{key} {title} failed after the maximum number of attempts",
                        project_id=project_id, agent_role=role, task_id=task_id)
@@ -246,6 +276,24 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
                                 message=f"Merge main into {task.branch}", author_name=name, author_email=email,
                                 abort_on_conflict=False)
         conflicts = [] if sync["merged"] else sync.get("conflicts", [])
+        if early and not conflicts:
+            # Start before the tasks this one builds on are merged: bring their branches in as they are now.
+            for dep_key, dep_branch in early:
+                res = await runner.git(project_id, "merge", worktree=task.worktree, branch=dep_branch,
+                                       message=f"Merge {dep_key} (in review) into {task.branch}",
+                                       author_name=name, author_email=email, abort_on_conflict=True)
+                if not res["merged"]:
+                    # They do not combine cleanly yet; wait for them to be merged and start from main instead.
+                    await emit("task_waiting", f"{task.key} waits for {dep_key} to be merged before starting",
+                               project_id=project_id, agent_role=task.agent_role, task_id=task.id)
+                    if not await wait_for_dependencies(project_id, task_id):
+                        await _block_on_dependency(project_id, task)
+                        return
+                    sync = await runner.git(project_id, "merge", worktree=task.worktree, branch="main",
+                                            message=f"Merge main into {task.branch}", author_name=name,
+                                            author_email=email, abort_on_conflict=False)
+                    conflicts = [] if sync["merged"] else sync.get("conflicts", [])
+                    break
         if conflicts:
             await emit("merge_conflict", f"{task.key}: conflicts with main in {', '.join(conflicts[:5])}",
                        project_id=project_id, agent_role=task.agent_role, task_id=task.id,
@@ -290,6 +338,32 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
             await emit("task_blocked", f"{task.key} blocked: {(report.get('blocker') or '')[:200]}",
                        project_id=project_id, agent_role=task.agent_role, task_id=task_id)
             return
+
+        # ---- wait for what this builds on ---------------------------------------------------------
+        if any(d.status != "done" for d in await _dependencies(task_id)):
+            # Implemented on top of work still in review. Its dependents may start on this branch meanwhile.
+            await _set_task(task_id, status="waiting", result_summary=report.get("summary"))
+            await emit("task_waiting", f"{task.key} is implemented and waits for the tasks it builds on to be merged",
+                       project_id=project_id, agent_role=task.agent_role, task_id=task_id)
+            if not await wait_for_dependencies(project_id, task_id):
+                await _block_on_dependency(project_id, task)
+                return
+            # Bring in what they finally merged (it may have changed in review), so this is reviewed against it.
+            name, email = author_for(task.agent_role)
+            sync = await runner.git(project_id, "merge", worktree=task.worktree, branch="main",
+                                    message=f"Merge main into {task.branch}", author_name=name, author_email=email,
+                                    abort_on_conflict=True)
+            if not sync["merged"]:
+                # Not counted as an attempt: the conflict comes from review changes elsewhere, not from this work.
+                async with session_scope() as db:
+                    t = await db.get(Task, task_id)
+                    t.iterations = max(0, t.iterations - 1)
+                    t.status = "changes_requested"
+                    t.review_feedback = ("A task this one builds on changed during its review, and main now "
+                                         "conflicts with your branch in: " + ", ".join(sync.get("conflicts") or [])
+                                         + ". Resolve the conflicts, keep your work consistent with the merged "
+                                         "version, re-verify, and submit again.")
+                continue
 
         # ---- review -------------------------------------------------------------------------
         await _set_task(task_id, status="in_review", result_summary=report.get("summary"))
@@ -365,6 +439,12 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
         return
 
 
+async def _block_on_dependency(project_id: str, task: Task) -> None:
+    await _set_task(task.id, status="blocked", finished_at=now(), error="A task this one depends on did not complete.")
+    await emit("task_blocked", f"{task.key} blocked: dependency did not complete", project_id=project_id,
+               agent_role=task.agent_role, task_id=task.id)
+
+
 async def run_implementation(project_id: str, wf_id: uuid.UUID) -> None:
     """Dependency-aware scheduler: runs every runnable task, in parallel up to the configured limit."""
     _, cfg = await load_project(project_id)
@@ -398,7 +478,10 @@ async def _schedule(project_id: str, wf_id: uuid.UUID, cfg: ProjectConfig,
                 running[asyncio.create_task(run_task(project_id, wf_id, t.id, cfg), name=f"task-{t.key}")] = t.id
         if not running:
             break
-        done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+        # Wake on a finished task, and also every few seconds: a task entering review makes its dependents
+        # startable without finishing anything.
+        done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED,
+                                     timeout=None if pause else WAIT_POLL_SECONDS)
         for fut in done:
             task_id = running.pop(fut)
             exc = fut.exception()

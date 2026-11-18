@@ -37,7 +37,7 @@ class ProjectConfig(Base, UUIDMixin, TimestampMixin):
     services: Mapped[list] = mapped_column(JSONB, default=list)
     max_task_iterations: Mapped[int] = mapped_column(Integer, default=3)
     max_repair_iterations: Mapped[int] = mapped_column(Integer, default=3)
-    max_concurrent_agents: Mapped[int] = mapped_column(Integer, default=3)
+    max_concurrent_agents: Mapped[int] = mapped_column(Integer, default=6)
     max_execution_seconds: Mapped[int] = mapped_column(Integer, default=600)
     budget_usd: Mapped[float | None] = mapped_column(Float)
     budget_tokens: Mapped[int | None] = mapped_column(Integer)

@@ -17,7 +17,7 @@ from .projects import project_summaries
 
 router = APIRouter(tags=["system"])
 TOKENS = ApiUsage.input_tokens + ApiUsage.output_tokens + ApiUsage.cache_read_tokens + ApiUsage.cache_write_tokens
-DEFAULT_SETTINGS = {"max_concurrent_agents": 4, "pricing": {}}
+DEFAULT_SETTINGS = {"max_concurrent_agents": 8, "pricing": {}}
 
 
 async def load_settings(db: AsyncSession) -> dict:
@@ -92,7 +92,7 @@ async def overview(db: AsyncSession = Depends(get_db), user: User = Depends(curr
                      "delivered": sum(p["status"] == "delivered" for p in summaries), "items": summaries[:12]},
         "tasks": {"completed": task_counts.get("done", 0),
                   "failed": task_counts.get("failed", 0) + task_counts.get("blocked", 0),
-                  "active": task_counts.get("in_progress", 0) + task_counts.get("in_review", 0),
+                  "active": task_counts.get("in_progress", 0) + task_counts.get("in_review", 0) + task_counts.get("waiting", 0),
                   "total": sum(task_counts.values())},
         "running_agents": [{"run_id": str(r.id), "role": r.agent_role, "purpose": r.purpose, "activity": r.activity,
                             "detail": r.activity_detail, "project_id": str(r.project_id), "project_name": pname,

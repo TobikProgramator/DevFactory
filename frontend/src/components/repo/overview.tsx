@@ -6,7 +6,7 @@ import * as React from "react";
 import useSWR from "swr";
 
 import { cn } from "@/lib/cn";
-import { cost, dateTime, humanize, purposeLabel, roleName, timeAgo, tokens } from "@/lib/format";
+import { cost, dateTime, duration, humanize, purposeLabel, roleName, timeAgo, tokens } from "@/lib/format";
 import { LIVE, PHASE_LABEL } from "@/lib/status";
 import type { AgentInfo, Commit, EventItem, ProjectDetail } from "@/lib/types";
 import { useQueryParam } from "@/lib/url";
@@ -22,6 +22,7 @@ import { Empty, Loading, Meter, Status } from "../ui/primitives";
 type Round = {
   id: string; round: number; request: string | null; status: string; phase: string; ready: boolean | null; started_at: string;
   finished_at: string | null; mode: string; sizing: string | null; team: string[] | null;
+  stats: { runs: number; wall_seconds: number; agent_seconds: number; avg_parallel: number; peak_parallel: number } | null;
 };
 
 /** Who the Tech Lead involved in a change, in words. */
@@ -56,6 +57,12 @@ function Rounds({ projectId }: { projectId: string }) {
               </button>
             )}
             {involved(r) && <p className="mt-1 text-xs text-ink/80">{involved(r)}</p>}
+            {r.stats && (
+              <p className="mt-1 text-xs text-muted" title="Average: agent working time divided by the round's elapsed time. Peak: the most agents working at one moment.">
+                {duration(r.stats.wall_seconds)} · {r.stats.runs} agent run{r.stats.runs === 1 ? "" : "s"}
+                {r.stats.runs > 1 && <> · on average {r.stats.avg_parallel.toFixed(1)} at once, at most {r.stats.peak_parallel}</>}
+              </p>
+            )}
             {open === r.id && r.sizing && <p className="mt-1 text-xs text-muted">Tech Lead: {r.sizing}</p>}
             {r.round > 1 && r.status !== "pending" && (
               <p className="mt-1 font-mono text-2xs text-faint">docs/changes/{String(r.round).padStart(2, "0")}/ · tasks C{r.round}-…</p>

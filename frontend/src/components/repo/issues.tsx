@@ -105,7 +105,7 @@ export function IssuesView({ tasks, projectNames }: { tasks: Task[]; projectName
                       <button onClick={() => setIssue(t.id)} className="text-left text-sm font-semibold text-ink hover:text-accent">{t.title}</button>
                       <Label>{humanize(t.type)}</Label>
                       <Label>size {t.complexity}</Label>
-                      {["in_progress", "in_review", "changes_requested", "blocked", "failed"].includes(t.status) && (
+                      {["in_progress", "waiting", "in_review", "changes_requested", "blocked", "failed"].includes(t.status) && (
                         <Label className={cn("border-current/30", TONE_TEXT[tone(t.status)])}>{humanize(t.status)}</Label>
                       )}
                     </div>

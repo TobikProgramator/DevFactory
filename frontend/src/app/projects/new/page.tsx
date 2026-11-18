@@ -31,7 +31,7 @@ export default function NewProjectPage() {
   const router = useRouter();
   const { data: system } = useSWR<SystemStatus>("/system/status");
   const [form, setForm] = React.useState({ name: "", description: "", requirements: "", tech_stack: "", design_references: "", constraints: "" });
-  const [cfg, setCfg] = React.useState({ network_policy: "installs", postgres: true, max_concurrent_agents: 3, max_task_iterations: 3,
+  const [cfg, setCfg] = React.useState({ network_policy: "installs", postgres: true, max_concurrent_agents: 6, max_task_iterations: 3,
     max_repair_iterations: 3, budget_usd: "", budget_tokens: "", confirm_full_network: false });
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);

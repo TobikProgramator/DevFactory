@@ -297,3 +297,31 @@ def test_the_pages_manifest_entry_becomes_a_workflow():
     assert _ROOT_URL_RE.search('<link rel="stylesheet" href="/assets/index.css">')
     assert not _ROOT_URL_RE.search('<script src="./assets/index.js"></script><a href="https://x.dev">')
     assert not _ROOT_URL_RE.search('<script src="//cdn.example.com/x.js"></script>')
+
+
+def test_a_mostly_sequential_plan_is_sent_back_once():
+    from app.orchestrator.planning import plan_shape, reshape_request, too_serial
+
+    def t(key, deps=(), size="M"):
+        return {"key": key, "complexity": size, "depends_on": list(deps)}
+
+    chain = [t("T-001", size="S"), t("T-002", ["T-001"]), t("T-003", ["T-002"]), t("T-004", ["T-003"], "L")]
+    shape = plan_shape(chain)
+    assert (shape["critical"], shape["total"], shape["large"]) == (9, 9, ["T-004"]) and too_serial(shape)
+    assert "T-004" in reshape_request(shape)
+    # A small skeleton, then four features side by side: the chain is the skeleton plus one feature.
+    fan = [t("T-001", size="S")] + [t(f"T-00{i}", ["T-001"]) for i in range(2, 6)]
+    shape = plan_shape(fan)
+    assert (shape["critical"], shape["total"], shape["speedup"]) == (3, 9, 3.0) and not too_serial(shape)
+    # Small plans are left alone however they are shaped.
+    assert not too_serial(plan_shape(chain[:3]))
+
+
+def test_round_stats_measure_how_many_agents_worked_at_once():
+    from app.api.work import parallel_stats
+
+    assert parallel_stats([]) is None
+    serial = parallel_stats([(0, 60), (60, 120), (120, 180)])
+    assert serial == {"runs": 3, "wall_seconds": 180, "agent_seconds": 180, "avg_parallel": 1.0, "peak_parallel": 1}
+    fan = parallel_stats([(0, 60), (60, 180), (60, 180), (60, 180)])
+    assert fan["avg_parallel"] == 2.33 and fan["peak_parallel"] == 3

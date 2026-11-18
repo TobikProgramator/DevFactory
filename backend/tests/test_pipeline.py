@@ -99,7 +99,8 @@ async def test_full_autonomous_pipeline(scripted_provider):
                         (await db.execute(select(Task).where(Task.project_id == pid))).scalars()}
             orphaned = (await db.execute(select(AgentRun).where(AgentRun.project_id == pid,
                                                                 AgentRun.status == "running"))).scalars().all()
-        assert statuses["T-001"] == ("ready", 0), "interrupted task must be resumable without losing a retry"
+        # Back to pending (not ready), so that on resume a task never runs before the work it builds on.
+        assert statuses["T-001"] == ("pending", 0), "interrupted task must be resumable without losing a retry"
         assert not orphaned, "no run may be left 'running' after an interruption"
         await manager.start(spid)
 

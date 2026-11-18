@@ -22,7 +22,7 @@ from .tasks import run_implementation
 log = get_logger("orchestrator.engine")
 HANDLERS = {"requirements": phase_requirements, "design": phase_design, "planning": phase_planning,
             "implementation": run_implementation, "qa": phase_qa, "delivery": phase_delivery}
-IN_FLIGHT = ("in_progress", "in_review", "changes_requested")
+IN_FLIGHT = ("in_progress", "in_review", "changes_requested", "waiting")
 
 
 async def release_in_flight(project_id: uuid.UUID, reason: str) -> None:
@@ -31,8 +31,9 @@ async def release_in_flight(project_id: uuid.UUID, reason: str) -> None:
         # An attempt that was cut off mid-implementation does not count against the retry budget.
         await db.execute(update(Task).where(Task.project_id == project_id, Task.status == "in_progress")
                          .values(iterations=func.greatest(Task.iterations - 1, 0)))
+        # Back to pending, not ready: a task that started early must not run again before what it builds on.
         await db.execute(update(Task).where(Task.project_id == project_id, Task.status.in_(IN_FLIGHT))
-                         .values(status="ready"))
+                         .values(status="pending"))
         await db.execute(update(AgentRun).where(AgentRun.project_id == project_id, AgentRun.status == "running")
                          .values(status="interrupted", error=reason, finished_at=now(), activity="idle"))
 

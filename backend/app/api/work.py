@@ -76,12 +76,38 @@ async def request_change(body: ChangeIn, request: Request, project: Project = De
     return {"status": "running", "workflow_id": str(wf.id), "phase": wf.phase, "round": (wf.state or {}).get("round")}
 
 
+def parallel_stats(spans: list[tuple[float, float]]) -> dict | None:
+    """How much agent work overlapped in a round, from (start, end) times of its agent runs, in seconds.
+
+    `wall_seconds` runs from the first agent starting to the last finishing; `agent_seconds` adds up every run, so
+    `avg_parallel` is how many agents were working on average, and `peak_parallel` the most at any one moment.
+    """
+    spans = [(a, b) for a, b in spans if b >= a]
+    if not spans:
+        return None
+    wall = max(b for _, b in spans) - min(a for a, _ in spans)
+    busy = sum(b - a for a, b in spans)
+    peak = level = 0
+    # Ends sort before starts at the same instant, so back-to-back runs do not count as overlapping.
+    for _, delta in sorted([(a, 1) for a, _ in spans] + [(b, -1) for _, b in spans], key=lambda e: (e[0], e[1])):
+        level += delta
+        peak = max(peak, level)
+    return {"runs": len(spans), "wall_seconds": round(wall), "agent_seconds": round(busy),
+            "avg_parallel": round(busy / wall, 2) if wall > 0 else 1.0, "peak_parallel": peak}
+
+
 @router.get("/projects/{project_id}/rounds")
 async def list_rounds(project: Project = Depends(get_project), db: AsyncSession = Depends(get_db)) -> list[dict]:
     """Every round of work on the project, newest first: the first build, then each change request."""
     rows = (await db.execute(select(WorkflowExecution).where(WorkflowExecution.project_id == project.id)
                              .order_by(WorkflowExecution.created_at.desc()))).scalars().all()
-    return [{"id": str(w.id), "round": int((w.state or {}).get("round") or 1), "mode": (w.state or {}).get("mode") or "full", "sizing": (w.state or {}).get("sizing"), "team": (w.state or {}).get("team"),
+    spans: dict[uuid.UUID, list[tuple[float, float]]] = {}
+    clock = utcnow()
+    for wf_id, start, end in (await db.execute(
+            select(AgentRun.workflow_id, AgentRun.created_at, AgentRun.finished_at)
+            .where(AgentRun.project_id == project.id, AgentRun.workflow_id.is_not(None)))).all():
+        spans.setdefault(wf_id, []).append((start.timestamp(), (end or clock).timestamp()))
+    return [{"id": str(w.id), "stats": parallel_stats(spans.get(w.id, [])), "round": int((w.state or {}).get("round") or 1), "mode": (w.state or {}).get("mode") or "full", "sizing": (w.state or {}).get("sizing"), "team": (w.state or {}).get("team"),
              "request": (w.state or {}).get("request") or None, "status": w.status, "phase": w.phase,
              "ready": (w.state or {}).get("ready"), "started_at": w.created_at.isoformat(),
              "finished_at": w.finished_at.isoformat() if w.finished_at else None} for w in rows]

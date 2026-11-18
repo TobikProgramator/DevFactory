@@ -91,7 +91,7 @@ async def start(project_id: str) -> WorkflowExecution:
     return wf
 
 
-OPEN_TASK_STATES = ("pending", "ready", "in_progress", "in_review", "changes_requested")
+OPEN_TASK_STATES = ("pending", "ready", "in_progress", "in_review", "changes_requested", "waiting")
 
 
 async def start_change(project_id: str, request: str, mode: str = "full") -> WorkflowExecution:

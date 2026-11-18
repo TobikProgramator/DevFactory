@@ -376,3 +376,44 @@ async def test_a_workflow_orphaned_by_a_quick_restart_is_recovered_once_its_lock
             assert (await db.get(Project, uuid.UUID(pid))).status == "interrupted"
     finally:
         await get_redis().delete(key)
+
+
+async def test_a_task_may_start_while_what_it_builds_on_is_in_review():
+    from app.models import Task, TaskDependency
+    from app.orchestrator.tasks import refresh_ready
+
+    async with session_scope() as db:
+        p = Project(name="Early", slug=f"early-{uuid.uuid4().hex[:8]}", description="d")
+        db.add(p)
+        await db.flush()
+        mk = lambda key, status: Task(project_id=p.id, key=key, title=key, description="d", agent_role="backend_engineer",  # noqa: E731
+                                      type="feature", status=status, complexity="M", acceptance_criteria=[], relevant_files=[])
+        base, child, grandchild, other = mk("T-001", "in_progress"), mk("T-002", "pending"), mk("T-003", "pending"), mk("T-004", "pending")
+        db.add_all([base, child, grandchild, other])
+        await db.flush()
+        db.add_all([TaskDependency(task_id=child.id, depends_on_id=base.id),
+                    TaskDependency(task_id=grandchild.id, depends_on_id=child.id),
+                    TaskDependency(task_id=other.id, depends_on_id=base.id)])
+        pid, ids = str(p.id), {t.key: t.id for t in (base, child, grandchild, other)}
+
+    async def statuses():
+        async with session_scope() as db:
+            return {k: (await db.get(Task, i)).status for k, i in ids.items()}
+
+    async def set_status(key, status):
+        async with session_scope() as db:
+            (await db.get(Task, ids[key])).status = status
+
+    await refresh_ready(pid)
+    assert (await statuses())["T-002"] == "pending"  # still being written: nothing to build on yet
+    await set_status("T-001", "in_review")
+    await refresh_ready(pid)
+    s = await statuses()
+    assert s["T-002"] == "ready" and s["T-004"] == "ready" and s["T-003"] == "pending"
+    await set_status("T-002", "waiting")  # implemented, waiting for T-001 to merge: its own dependents may start
+    await refresh_ready(pid)
+    assert (await statuses())["T-003"] == "ready"
+    await set_status("T-001", "failed")
+    await set_status("T-004", "pending")
+    await refresh_ready(pid)
+    assert (await statuses())["T-004"] == "blocked"

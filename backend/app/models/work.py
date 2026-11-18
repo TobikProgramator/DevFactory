@@ -69,7 +69,7 @@ class Task(Base, UUIDMixin, TimestampMixin):
     description: Mapped[str] = mapped_column(Text, default="")
     agent_role: Mapped[str] = mapped_column(String(40), index=True)
     type: Mapped[str] = mapped_column(String(24), default="feature")  # feature | bugfix | qa | docs | infra | security
-    # pending | ready | in_progress | in_review | changes_requested | done | failed | blocked | cancelled
+    # pending | ready | in_progress | waiting | in_review | changes_requested | done | failed | blocked | cancelled
     status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
     complexity: Mapped[str] = mapped_column(String(8), default="M")
     acceptance_criteria: Mapped[list] = mapped_column(JSONB, default=list)
