@@ -12,9 +12,10 @@ import type { AgentInfo, Commit, EventItem, ProjectDetail } from "@/lib/types";
 import { useQueryParam } from "@/lib/url";
 
 import { ActivityFeed, useFeed } from "../activity-feed";
+import { AttentionList } from "../attention";
 import { Markdown } from "../markdown";
 import { PhaseRail } from "../phase-rail";
-import { ConfigPanel, DOC_LABEL, DeleteProject, DocMeta, ProjectNotices, type Artifact } from "../project-tabs";
+import { ConfigPanel, DOC_LABEL, DeleteProject, DocMeta, OversightPanel, ProjectNotices, type Artifact } from "../project-tabs";
 import { RoleBadge, RoleIcon } from "../role-icon";
 import { Empty, Loading, Meter, Status } from "../ui/primitives";
 
@@ -90,6 +91,7 @@ export function RepoOverview({ project }: { project: ProjectDetail }) {
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_296px]">
       <div className="min-w-0 space-y-4">
+        <AttentionList projectId={project.id} emptyHidden />
         <ProjectNotices project={project} />
         <section className="panel px-5 py-4 max-sm:px-3.5">
           <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
@@ -261,7 +263,10 @@ function DocLink({ active, onClick, children }: { active: boolean; onClick: () =
 export function SettingsView({ project }: { project: ProjectDetail }) {
   return (
     <div className="max-w-3xl space-y-6">
-      {project.config ? <ConfigPanel projectId={project.id} config={project.config} /> : <p className="text-sm text-muted">This project has no configuration yet.</p>}
+      {project.config ? <>
+        <OversightPanel projectId={project.id} config={project.config} />
+        <ConfigPanel projectId={project.id} config={project.config} />
+      </> : <p className="text-sm text-muted">This project has no configuration yet.</p>}
       <section>
         <h2 className="mb-2 text-base font-semibold">Danger zone</h2>
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose/30 px-4 py-3">

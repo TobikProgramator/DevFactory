@@ -87,6 +87,7 @@ async def create_project(body: ProjectIn, request: Request, db: AsyncSession = D
         if text.strip():
             db.add(ProjectRequirement(project_id=project.id, kind=kind, content=text.strip()))
     cfg = body.config.model_dump(exclude_none=True, exclude={"clear_budget_usd", "clear_budget_tokens",
+                                                              "clear_round_budget_usd", "clear_round_minutes",
                                                               "confirm_full_network"})
     cfg.setdefault("services", ["postgres"])
     db.add(ProjectConfig(project_id=project.id, **cfg))
@@ -118,14 +119,16 @@ async def update_config(body: ProjectConfigIn, request: Request, project: Projec
     cfg = project.config
     if body.network_policy == "full" and cfg.network_policy != "full" and not body.confirm_full_network:
         raise HTTPException(400, "Enabling unrestricted network access requires explicit confirmation.")
-    data = body.model_dump(exclude_none=True, exclude={"clear_budget_usd", "clear_budget_tokens",
-                                                       "confirm_full_network"})
+    data = body.model_dump(exclude_none=True, exclude={"clear_budget_usd", "clear_budget_tokens", "clear_round_budget_usd",
+                                                       "clear_round_minutes", "confirm_full_network"})
+    if "approvals" in data:
+        data["approvals"] = {**(cfg.approvals or {}), **data["approvals"]}
     for k, v in data.items():
         setattr(cfg, k, v)
-    if body.clear_budget_usd:
-        cfg.budget_usd = None
-    if body.clear_budget_tokens:
-        cfg.budget_tokens = None
+    for flag, field in (("clear_budget_usd", "budget_usd"), ("clear_budget_tokens", "budget_tokens"),
+                        ("clear_round_budget_usd", "round_budget_usd"), ("clear_round_minutes", "round_minutes")):
+        if getattr(body, flag):
+            setattr(cfg, field, None)
     project.updated_at = utcnow()
     await audit(db, request, "project.config_update", "project", str(project.id), data)
     return cfg

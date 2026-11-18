@@ -43,6 +43,13 @@ class ProjectConfig(Base, UUIDMixin, TimestampMixin):
     budget_tokens: Mapped[int | None] = mapped_column(Integer)
     cpu_limit: Mapped[float] = mapped_column(Float, default=2.0)
     memory_mb: Mapped[int] = mapped_column(Integer, default=2048)
+    # When agents ask the person instead of deciding themselves: never | blockers.
+    ask_policy: Mapped[str] = mapped_column(String(16), default="blockers", server_default="blockers")
+    # Where the workflow stops for the person's approval: {"plan": bool, "merge": bool, "delivery": bool}.
+    approvals: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    # Per round of work: pause and ask once it has cost this much, or run this long.
+    round_budget_usd: Mapped[float | None] = mapped_column(Float)
+    round_minutes: Mapped[int | None] = mapped_column(Integer)
 
 
 class Artifact(Base, UUIDMixin, TimestampMixin):

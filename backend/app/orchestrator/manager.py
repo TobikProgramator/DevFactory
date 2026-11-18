@@ -84,6 +84,14 @@ async def start(project_id: str) -> WorkflowExecution:
                 raise WorkflowConflict(f"Workflow is {wf.status} and cannot be started.")
             resuming = wf.status != "pending"
             revived = await _revive_failures(db, wf) if resuming else []
+            state = dict(wf.state or {})
+            if resuming and (wf.pause_reason or "").startswith("Budget exceeded") and "Round budget" in (wf.pause_reason or ""):
+                state["budget_extensions"] = int(state.get("budget_extensions") or 0) + 1
+            if state.get("awaiting"):
+                # Resuming at an approval gate is the person's approval of it.
+                state[f"{state.pop('awaiting')}_approved"] = True
+            state["run_started_at"] = now().isoformat()
+            wf.state = state
             wf.status, wf.updated_at = "running", now()
             wf_id = wf.id
         if resuming:
@@ -116,7 +124,9 @@ async def _revive_failures(db, wf: WorkflowExecution) -> list[str]:
     return [t.key for t in tasks]
 
 
-OPEN_TASK_STATES = ("pending", "ready", "in_progress", "in_review", "changes_requested", "waiting")
+OPEN_TASK_STATES = ("pending", "ready", "in_progress", "in_review", "changes_requested", "waiting", "held",
+                    "needs_input", "awaiting_merge")
+SUPERSEDED_TASK_STATES = OPEN_TASK_STATES + ("failed", "blocked")
 
 
 async def start_change(project_id: str, request: str, mode: str = "full") -> WorkflowExecution:
@@ -138,9 +148,11 @@ async def start_change(project_id: str, request: str, mode: str = "full") -> Wor
         if rounds[0].status not in ("completed", "cancelled"):
             raise WorkflowConflict("The current round of work is not finished. Let it finish, or cancel it, "
                                    "before requesting another change.")
-        await db.execute(update(Task).where(Task.project_id == pid, Task.status.in_(OPEN_TASK_STATES))
-                         .values(status="cancelled", error="Superseded by a later change request."))
         number = max(int((w.state or {}).get("round") or 1) for w in rounds) + 1
+        # The new round plans its own work. Anything an earlier round left unfinished, including what failed or
+        # was blocked, is superseded: reviving it later would build the same thing twice.
+        await db.execute(update(Task).where(Task.project_id == pid, Task.status.in_(SUPERSEDED_TASK_STATES))
+                         .values(status="cancelled", error=f"Superseded by change {number}.", question=None))
         db.add(WorkflowExecution(project_id=pid, status="pending", phase="requirements",
                                  state={"round": number, "request": request, "mode": mode}))
     await emit("change_requested", f"Change {number} requested ({mode}): {request[:300]}", project_id=project_id,

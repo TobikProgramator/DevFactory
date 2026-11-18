@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import useSWR from "swr";
 
 import { RoleBadge } from "@/components/role-icon";
+import { MessageAgent } from "@/components/task-actions";
 import { ErrorNote, Loading, Notice, Panel, Pre, Stat, StatStrip, Status, Tag } from "@/components/ui/primitives";
 import { cn } from "@/lib/cn";
 import { between, clock, cost, dateTime, duration, purposeLabel, roleName, tokens } from "@/lib/format";
@@ -47,6 +48,7 @@ export default function RunPage() {
         <Status status={run.status === "running" ? run.activity : run.status} className="ml-auto" />
       </div>
       {run.error && <Notice tone="rose" className="mb-4">{run.error}</Notice>}
+      {run.status === "running" && <div className="mb-4 max-w-2xl"><MessageAgent runId={run.id} role={roleName(run.agent_role)} /></div>}
       <StatStrip>
         <Stat label="Model" value={<span className="font-mono text-base">{run.model ?? "–"}</span>} sub={`via ${run.provider ?? "–"}`} />
         <Stat label="Model calls" value={run.turns} sub={`${data.api_calls.filter((c) => !c.success).length} failed`} />

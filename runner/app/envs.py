@@ -166,6 +166,15 @@ async def ensure_env(pid: str, spec: EnvSpec) -> dict:
         return {"container": name, "status": "running", "created": True, "env": env}
 
 
+def _service_env(env: dict[str, str]) -> list[str]:
+    """Service settings (DATABASE_URL, TEST_DATABASE_URL, ...) for one command. Passed on every exec rather than
+    only when the container is created, so a sandbox started before a setting existed still gets it."""
+    out: list[str] = []
+    for k, v in env.items():
+        out += ["-e", f"{k}={v}"]
+    return out
+
+
 async def _egress(name: str, on: bool) -> None:
     async with _egress_lock:
         if on:
@@ -199,7 +208,7 @@ async def exec_in_env(pid: str, req: ExecReq) -> dict:
     use_egress = req.egress and req.network == "installs"
     if req.egress and req.network == "off":
         raise HTTPException(403, "external network access is disabled for this project")
-    args = ["exec", "-w", workdir]
+    args = ["exec", "-w", workdir, *_service_env(info["env"])]
     for k, v in req.env.items():
         if not k.replace("_", "").isalnum():
             raise HTTPException(400, f"invalid env var name {k!r}")
@@ -237,7 +246,7 @@ async def bg_start(pid: str, req: BgReq) -> dict:
     workdir = f"/workspace/{req.cwd.strip('/')}" if req.cwd.strip("/") else "/workspace"
     inner = f"cd {shlex.quote(workdir)} && exec {req.command}"
     script = f"setsid bash -c {shlex.quote(inner)} > {logf} 2>&1 < /dev/null & echo $! > {pidf}"
-    res = await docker("exec", info["container"], "bash", "-c", script, timeout=30)
+    res = await docker("exec", *_service_env(info["env"]), info["container"], "bash", "-c", script, timeout=30)
     if not res.ok:
         raise HTTPException(500, f"failed to start process: {res.err[-500:]}")
     listening = None

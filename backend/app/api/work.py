@@ -203,31 +203,6 @@ async def get_task(task_id: uuid.UUID, db: AsyncSession = Depends(get_db), user:
             "reviews": [MergeReviewOut.model_validate(r).model_dump(mode="json") for r in reviews]}
 
 
-@router.post("/tasks/{task_id}/retry")
-async def retry_task(task_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db),
-                     user: User = Depends(current_user)) -> dict:
-    """Human override: give a failed or blocked task a fresh retry budget. Runs when the workflow resumes."""
-    task = await db.get(Task, task_id)
-    if task is None:
-        raise HTTPException(404, "Task not found")
-    if task.status not in ("failed", "blocked"):
-        raise HTTPException(409, f"Only failed or blocked tasks can be retried (task is {task.status}).")
-    task.status, task.iterations, task.error, task.finished_at = "pending", 0, None, None
-    # Everything blocked behind it, however far down the chain, waits for it again instead of staying blocked.
-    dependents, frontier = [], [task.id]
-    while frontier:
-        found = (await db.execute(select(Task).join(TaskDependency, TaskDependency.task_id == Task.id)
-                                  .where(TaskDependency.depends_on_id.in_(frontier), Task.status == "blocked"))
-                 ).scalars().all()
-        found = [d for d in found if d not in dependents]
-        for d in found:
-            d.status, d.error, d.finished_at = "pending", None, None
-        dependents += found
-        frontier = [d.id for d in found]
-    await audit(db, request, "task.retry", "task", str(task.id), {"key": task.key})
-    return {"status": "pending", "unblocked": [d.key for d in dependents]}
-
-
 # --------------------------------------------------------------------- agents
 async def _agent_stats(db: AsyncSession, project_id: uuid.UUID | None) -> dict[str, dict]:
     stats: dict[str, dict] = {r: {"tokens": 0, "cost_usd": None, "requests": 0, "runs": 0, "seconds": 0.0}

@@ -230,6 +230,27 @@ async def merge(pid: str, into_wt: str, branch: str, message: str, author: tuple
             "detail": (res.out + res.err).strip()[:3000]}
 
 
+async def revert(pid: str, sha: str, message: str, author: tuple[str, str] | None) -> dict:
+    """Undo one commit on main with a new commit (a merge is undone against its first parent). Never rewrites history."""
+    if not re.fullmatch(r"[0-9a-f]{7,40}", sha or ""):
+        raise HTTPException(400, "a commit sha is required")
+    dirty = await status(pid, "main")
+    if not dirty["clean"]:
+        raise HTTPException(409, "main has uncommitted changes; refusing to revert")
+    parents = (await git(pid, "main", "rev-list", "--parents", "-n", "1", sha)).out.split()[1:]
+    args = ["revert", "--no-edit"] + (["-m", "1"] if len(parents) > 1 else []) + [sha]
+    res = await git(pid, "main", *args, author=author, check=False)
+    if not res.ok:
+        await git(pid, "main", "revert", "--abort", check=False)
+        conflicts = (await status(pid, "main"))["conflicts"]
+        raise HTTPException(409, "the revert conflicts with later changes on main"
+                            + (f" in: {', '.join(conflicts)}" if conflicts else "") + f". {(res.out + res.err)[-800:]}")
+    if message:
+        await git(pid, "main", "commit", "--amend", "-m", message, author=author, check=False)
+    head = await show(pid, "HEAD", "main")
+    return {"reverted": True, "sha": head["sha"], "files": head["files"]}
+
+
 async def branches(pid: str) -> list[dict]:
     fmt = "%(refname:short)%1f%(objectname)%1f%(committerdate:iso-strict)%1f%(subject)"
     res = await git(pid, None, "for-each-ref", f"--format={fmt}", "refs/heads")

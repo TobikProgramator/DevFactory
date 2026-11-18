@@ -69,8 +69,10 @@ class Task(Base, UUIDMixin, TimestampMixin):
     description: Mapped[str] = mapped_column(Text, default="")
     agent_role: Mapped[str] = mapped_column(String(40), index=True)
     type: Mapped[str] = mapped_column(String(24), default="feature")  # feature | bugfix | qa | docs | infra | security
-    # pending | ready | in_progress | waiting | in_review | changes_requested | done | dropped | failed | blocked
-    # | cancelled  (dropped: the Tech Lead decided it cannot or need not be done; what follows goes ahead)
+    # pending | ready | in_progress | waiting | in_review | awaiting_merge | changes_requested | done | dropped | held
+    # | needs_input | failed | blocked | cancelled
+    # dropped: decided it cannot or need not be done (what follows goes ahead); held: stopped by the person;
+    # needs_input: waiting for the person's answer to `question`; awaiting_merge: approved, waiting for the person.
     status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
     complexity: Mapped[str] = mapped_column(String(8), default="M")
     acceptance_criteria: Mapped[list] = mapped_column(JSONB, default=list)
@@ -80,6 +82,8 @@ class Task(Base, UUIDMixin, TimestampMixin):
     iterations: Mapped[int] = mapped_column(Integer, default=0)
     # How many times the Tech Lead has stepped in because the task was stuck (bounded, see tasks.MAX_ESCALATIONS).
     escalations: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # A question for the person, while the task is needs_input.
+    question: Mapped[str | None] = mapped_column(Text)
     result_summary: Mapped[str | None] = mapped_column(Text)
     review_feedback: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)

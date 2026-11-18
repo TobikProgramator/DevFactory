@@ -2,16 +2,16 @@
 
 import Link from "next/link";
 import * as React from "react";
-import useSWR, { useSWRConfig } from "swr";
+import useSWR from "swr";
 
-import { api, errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { between, dateTime, humanize, purposeLabel, roleName } from "@/lib/format";
 import { type Hue } from "@/lib/roles";
 import type { AgentRun, Task } from "@/lib/types";
 
 import { RoleIcon } from "./role-icon";
-import { Button, Empty, ErrorNote, Loading, Modal, Notice, Station, Status, Tag } from "./ui/primitives";
+import { MessageAgent, TaskActions } from "./task-actions";
+import { Empty, ErrorNote, Loading, Modal, Notice, Station, Status, Tag } from "./ui/primitives";
 
 const COLUMNS: { id: string; label: string; statuses: string[]; hue: Hue }[] = [
   { id: "queued", label: "Queued", statuses: ["pending", "ready"], hue: "blue" },
@@ -85,25 +85,8 @@ type TaskDetailData = {
 
 export function TaskDetail({ taskId, onClose }: { taskId: string | null; onClose: () => void }) {
   const { data, error } = useSWR<TaskDetailData>(taskId ? `/tasks/${taskId}` : null);
-  const { mutate } = useSWRConfig();
-  const [busy, setBusy] = React.useState(false);
-  const [note, setNote] = React.useState<string | null>(null);
-  React.useEffect(() => setNote(null), [taskId]);
   const t = data?.task;
-
-  async function retry() {
-    if (!t) return;
-    setBusy(true);
-    try {
-      await api.post(`/tasks/${t.id}/retry`);
-      setNote("Task re-queued. It runs when the project's workflow is resumed.");
-      await mutate((k) => typeof k === "string" && k.startsWith("/tasks"));
-    } catch (e) {
-      setNote(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const live = data?.runs.find((r) => r.status === "running");
 
   return (
     <Modal open={!!taskId} onOpenChange={(o) => !o && onClose()} title={t ? `${t.key}  ${t.title}` : "Task"} wide>
@@ -120,13 +103,14 @@ export function TaskDetail({ taskId, onClose }: { taskId: string | null; onClose
             <span>Attempts {t.iterations}</span>
             {t.started_at && <span>Worked {between(t.started_at, t.finished_at)}</span>}
           </div>
-          {(t.status === "failed" || t.status === "blocked") && (
-            <Notice tone="rose">
-              <p>{t.error || "This task did not complete."}</p>
-              <Button size="sm" className="mt-2" busy={busy} onClick={retry}>Give it a fresh retry budget</Button>
+          {t.error && ["failed", "blocked", "dropped", "held", "needs_input"].includes(t.status) && (
+            <Notice tone={t.status === "needs_input" || t.status === "held" ? "amber" : "rose"}>
+              <p className="whitespace-pre-wrap">{t.error}</p>
+              {!!t.escalations && <p className="mt-1 text-xs">The Tech Lead stepped in {t.escalations} time{t.escalations === 1 ? "" : "s"} to unblock it.</p>}
             </Notice>
           )}
-          {note && <Notice>{note}</Notice>}
+          <TaskActions task={{ ...t, has_branch: !!t.branch }} />
+          {live && <MessageAgent runId={live.id} role={roleName(live.agent_role)} />}
           <p className="whitespace-pre-wrap text-ink/90">{t.description}</p>
           <div>
             <h3 className="mb-1 text-xs font-medium text-muted">Acceptance criteria</h3>

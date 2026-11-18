@@ -17,7 +17,7 @@ from ..tools.shell import track_env
 from .qa import read_manifest
 from .state import (WorkflowFailure, checkpoint, commit_to_main, get_state, load_project, make_ctx, now,
                     raise_for_outcome, round_of, save_artifact)
-from .tasks import task_counts
+from .tasks import run_implementation, task_counts
 
 log = get_logger("orchestrator.delivery")
 
@@ -67,6 +67,8 @@ async def start_preview(project_id: str) -> dict | None:
 
 
 async def phase_delivery(project_id: str, wf_id: uuid.UUID) -> None:
+    if (await get_state(wf_id)).get("fix_requests"):
+        await run_implementation(project_id, wf_id)  # fixes the person asked for while the round was finishing
     project, cfg = await load_project(project_id)
     state = await get_state(wf_id)
     verified = bool(state.get("verification_passed"))

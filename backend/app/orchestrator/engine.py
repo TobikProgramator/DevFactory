@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 
-from sqlalchemy import func, update
+from sqlalchemy import func, select, update
 
 from ..agents.runner import STOP_KEY
 from ..core.db import session_scope
@@ -12,7 +12,7 @@ from ..core.events import emit
 from ..core.logging import get_logger
 from ..core.redis import get_redis
 from ..execution.client import RunnerError, get_runner
-from ..models import AgentRun, Project, Task, WorkflowExecution
+from ..models import AgentRun, Project, ProjectConfig, Task, WorkflowExecution
 from .delivery import phase_delivery
 from .planning import phase_design, phase_planning, phase_requirements
 from .qa import phase_qa
@@ -70,6 +70,7 @@ async def run_workflow(project_id: str, wf_id: uuid.UUID) -> None:
         except RunnerError as exc:
             raise WorkflowPause(f"Execution service unavailable: {exc.detail}") from exc
         while phase != "done":
+            await approval_gate(project_id, wf_id, phase)
             await emit("phase_started", f"Phase: {phase}", project_id=project_id, payload={"phase": phase})
             await HANDLERS[phase](project_id, wf_id)
             nxt = PHASES[PHASES.index(phase) + 1]
@@ -105,6 +106,27 @@ async def run_workflow(project_id: str, wf_id: uuid.UUID) -> None:
                    project_id=project_id)
     finally:
         await redis.delete(STOP_KEY.format(project_id=project_id))
+
+
+GATES = {"implementation": ("plan", "The plan is ready for your approval. Review, edit or skip tasks, then "
+                                    "approve to start building."),
+         "delivery": ("delivery", "The work is built and verified. Approve to write the delivery summary.")}
+
+
+async def approval_gate(project_id: str, wf_id: uuid.UUID, phase: str) -> None:
+    """Stop before a phase the person asked to approve, unless they already have."""
+    gate = GATES.get(phase)
+    if gate is None:
+        return
+    name, reason = gate
+    async with session_scope() as db:
+        wf = await db.get(WorkflowExecution, wf_id)
+        cfg = (await db.execute(select(ProjectConfig).where(ProjectConfig.project_id == wf.project_id))).scalar_one()
+        if not (cfg.approvals or {}).get(name) or (wf.state or {}).get(f"{name}_approved"):
+            return
+        wf.state = {**(wf.state or {}), "awaiting": name}
+    await emit("approval_requested", reason, project_id=project_id, payload={"gate": name})
+    raise WorkflowPause(f"Waiting for your approval: {reason}")
 
 
 async def _interrupted(wf_id: uuid.UUID, pid: uuid.UUID) -> None:

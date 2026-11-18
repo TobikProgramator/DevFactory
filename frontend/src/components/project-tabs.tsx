@@ -97,6 +97,82 @@ export function ConfigPanel({ projectId, config }: { projectId: string; config: 
   );
 }
 
+const GATES: { id: "plan" | "merge" | "delivery"; label: string; hint: string }[] = [
+  { id: "plan", label: "Approve the plan before building", hint: "The workflow stops once the tasks are planned. Edit, skip or reword them, then approve." },
+  { id: "merge", label: "Approve each merge into main", hint: "Work the Tech Lead approved waits for your OK, or for you to send it back with a note." },
+  { id: "delivery", label: "Approve before delivery", hint: "The workflow stops after verification, before the delivery summary is written." },
+];
+
+/** How much the person wants to be involved: questions, approval gates, and a per-round budget. */
+export function OversightPanel({ projectId, config }: { projectId: string; config: ProjectConfig }) {
+  const { mutate } = useSWRConfig();
+  const [busy, setBusy] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  const [usd, setUsd] = React.useState(config.round_budget_usd?.toString() ?? "");
+  const [minutes, setMinutes] = React.useState(config.round_minutes?.toString() ?? "");
+  React.useEffect(() => { setUsd(config.round_budget_usd?.toString() ?? ""); setMinutes(config.round_minutes?.toString() ?? ""); },
+    [config.round_budget_usd, config.round_minutes]);
+  const approvals = config.approvals ?? {};
+
+  async function save(key: string, body: Record<string, unknown>) {
+    setBusy(key);
+    setError(null);
+    try {
+      await api.patch(`/projects/${projectId}/config`, body);
+      await mutate(`/projects/${projectId}`);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+  const budgetChanged = usd !== (config.round_budget_usd?.toString() ?? "") || minutes !== (config.round_minutes?.toString() ?? "");
+  return (
+    <Panel title="Your involvement">
+      <div className="space-y-4 px-3 py-3 text-sm">
+        <div>
+          <p className="label">When an agent is stuck on something only you can decide</p>
+          <div className="mt-1.5 flex flex-wrap gap-4">
+            {([["blockers", "Ask me"], ["never", "Never ask; the Tech Lead decides"]] as const).map(([v, label]) => (
+              <label key={v} className="flex items-center gap-2">
+                <input type="radio" name="ask_policy" checked={(config.ask_policy ?? "blockers") === v} disabled={busy !== null}
+                  onChange={() => void save("ask", { ask_policy: v })} />{label}
+              </label>
+            ))}
+          </div>
+          <p className="mt-1 text-xs text-muted">Questions appear under Needs you, and the task waits for your answer while the rest of the work continues.</p>
+        </div>
+        <div className="space-y-2">
+          <p className="label">Stop for my approval</p>
+          {GATES.map((g) => (
+            <label key={g.id} className="flex items-start gap-2">
+              <input type="checkbox" className="mt-1" checked={!!approvals[g.id]} disabled={busy !== null}
+                onChange={(e) => void save(g.id, { approvals: { [g.id]: e.target.checked } })} />
+              <span><span className="text-ink">{g.label}</span><span className="block text-xs text-muted">{g.hint}</span></span>
+            </label>
+          ))}
+        </div>
+        <div>
+          <p className="label">Check in with me during a round</p>
+          <div className="mt-1.5 grid gap-3 sm:grid-cols-2">
+            <Field label="After it has cost (US dollars)" hint="Empty for no limit. Resuming allows the same again.">
+              <input className="field" type="number" min={0.01} step="0.01" value={usd} onChange={(e) => setUsd(e.target.value)} />
+            </Field>
+            <Field label="After it has run (minutes)" hint="Empty for no limit. Counted from each start or resume.">
+              <input className="field" type="number" min={5} max={1440} value={minutes} onChange={(e) => setMinutes(e.target.value)} />
+            </Field>
+          </div>
+          <Button size="sm" className="mt-2" busy={busy === "round"} disabled={!budgetChanged} onClick={() => void save("round", {
+            round_budget_usd: usd === "" ? null : Number(usd), clear_round_budget_usd: usd === "",
+            round_minutes: minutes === "" ? null : Number(minutes), clear_round_minutes: minutes === "",
+          })}>Save</Button>
+        </div>
+        {error && <ErrorNote error={error} />}
+      </div>
+    </Panel>
+  );
+}
+
 export const DOC_LABEL: Record<string, string> = {
   prd: "Product requirements", architecture: "Architecture", design_spec: "UI/UX specification", plan: "Implementation plan",
   security_report: "Security report", test_report: "Test report", delivery_summary: "Delivery summary",

@@ -18,6 +18,8 @@ export interface ProjectConfig {
   network_policy: string; services: string[]; max_task_iterations: number; max_repair_iterations: number;
   max_concurrent_agents: number; max_execution_seconds: number; budget_usd: number | null;
   budget_tokens: number | null; cpu_limit: number; memory_mb: number;
+  ask_policy?: "never" | "blockers"; approvals?: { plan?: boolean; merge?: boolean; delivery?: boolean };
+  round_budget_usd?: number | null; round_minutes?: number | null;
 }
 
 export interface Workflow {
@@ -36,7 +38,7 @@ export interface Task {
   id: string; project_id: string; key: string; title: string; description: string; agent_role: string;
   type: string; status: string; complexity: string; acceptance_criteria: string[]; relevant_files: string[];
   branch: string | null; iterations: number; result_summary: string | null; review_feedback: string | null;
-  error: string | null; created_by_role: string | null; position: number; created_at: string;
+  error: string | null; question?: string | null; escalations?: number; created_by_role: string | null; position: number; created_at: string;
   started_at: string | null; finished_at: string | null; depends_on: string[];
 }
 

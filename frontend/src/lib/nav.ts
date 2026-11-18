@@ -1,5 +1,5 @@
 import {
-  Boxes, CircleDollarSign, CircleDot, FlaskConical, FolderGit2, GitCommitHorizontal, LayoutDashboard, Settings,
+  Boxes, CircleDollarSign, CircleDot, FlaskConical, FolderGit2, GitCommitHorizontal, Inbox, LayoutDashboard, Settings,
   SquareTerminal, Users, Workflow, type LucideIcon,
 } from "lucide-react";
 
@@ -12,6 +12,7 @@ export const NAV: { group: string; items: NavItem[] }[] = [
   { group: "Workspace", items: [
     { href: "/", label: "Dashboard", icon: LayoutDashboard, hue: "violet", keywords: "overview home command centre" },
     { href: "/projects", label: "Projects", icon: FolderGit2, hue: "coral", keywords: "repositories repos" },
+    { href: "/attention", label: "Needs you", icon: Inbox, hue: "amber", keywords: "attention inbox questions approvals failures" },
     { href: "/agents", label: "Agents", icon: Users, hue: "pink", keywords: "workforce people" },
     { href: "/orchestration", label: "Orchestration", icon: Workflow, hue: "cyan", keywords: "graph flow" },
   ] },

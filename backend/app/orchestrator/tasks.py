@@ -8,13 +8,13 @@ from sqlalchemy import select, update
 
 from ..agents import results
 from ..agents.catalog import ROLES, author_for
-from ..agents.runner import STOP_KEY, run_agent, stop_requested
+from ..agents.runner import STOP_KEY, TASK_STOP_KEY, run_agent, stop_requested
 from ..core.db import session_scope
 from ..core.events import emit
 from ..core.logging import get_logger
 from ..core.redis import get_redis
 from ..execution.client import RunnerError, get_runner
-from ..models import MergeReview, ProjectConfig, Task, TaskDependency
+from ..models import MergeReview, ProjectConfig, Task, TaskDependency, WorkflowExecution
 from ..tools.base import ToolContext, clip
 from ..tools.git import commit_worktree, record_commit
 from .state import WorkflowPause, load_project, main_locks, make_ctx, now, raise_for_outcome, round_of
@@ -29,7 +29,10 @@ MAX_ESCALATIONS = 2
 TURNS_BY_COMPLEXITY = {"S": 40, "M": 80, "L": 140}
 # A task may start while the tasks it depends on are implemented but not yet merged: in review, or themselves
 # waiting for theirs. It builds on their branches, and waits for them to be merged before its own review.
-EARLY_START = {"in_review", "waiting"}
+EARLY_START = {"in_review", "waiting", "awaiting_merge"}
+# Resting states that only the person can move on from.
+WAITING_ON_PERSON = {"held": "is on hold", "needs_input": "has a question for you",
+                     "awaiting_merge": "waits for your approval to merge"}
 WAIT_POLL_SECONDS = 3.0
 # Global cap on simultaneously running agents across all projects (Settings → Limits).
 _global_slots = asyncio.Semaphore(8)
@@ -93,6 +96,8 @@ async def wait_for_dependencies(project_id: str, task_id: uuid.UUID) -> bool:
         stop = await stop_requested(project_id)
         if stop:
             raise WorkflowPause(f"{stop} requested", status="interrupted")
+        if await get_redis().get(TASK_STOP_KEY.format(task_id=task_id)):
+            return False
         await asyncio.sleep(WAIT_POLL_SECONDS)
 
 
@@ -273,7 +278,7 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
                 continue
             async with session_scope() as db:
                 t = await db.get(Task, task_id)
-                if t.status != "dropped":
+                if t.status not in ("dropped", "needs_input"):
                     t.status, t.finished_at, t.error = "failed", now(), exhausted
             await emit("task_failed", f"{key} {title} failed after the maximum number of attempts",
                        project_id=project_id, agent_role=role, task_id=task_id)
@@ -303,7 +308,8 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
                     await emit("task_waiting", f"{task.key} waits for {dep_key} to be merged before starting",
                                project_id=project_id, agent_role=task.agent_role, task_id=task.id)
                     if not await wait_for_dependencies(project_id, task_id):
-                        await _block_on_dependency(project_id, task)
+                        if not await stopped_by_person(project_id, task_id):
+                            await _block_on_dependency(project_id, task)
                         return
                     sync = await runner.git(project_id, "merge", worktree=task.worktree, branch="main",
                                             message=f"Merge main into {task.branch}", author_name=name,
@@ -331,10 +337,14 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
         try:
             await commit_worktree(ctx, f"{task.key}: {task.title}")
         except RunnerError as exc:  # unresolved conflict markers left behind
+            if outcome.status == "stopped" and await stopped_by_person(project_id, task_id):
+                return
             await _set_task(task_id, status="changes_requested",
                             review_feedback=f"Your branch could not be committed: {exc.detail}")
             raise_for_outcome(outcome, f"task {task.key}")
             continue
+        if outcome.status == "stopped" and await stopped_by_person(project_id, task_id):
+            return  # the work so far is committed on the branch
         raise_for_outcome(outcome, f"task {task.key}")
         if conflicts:
             left = await runner.search(project_id, r"^(<<<<<<<|>>>>>>>) ", task.worktree)
@@ -369,7 +379,7 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
                 continue
             async with session_scope() as db:
                 t = await db.get(Task, task_id)
-                if t.status != "dropped":
+                if t.status not in ("dropped", "needs_input"):
                     t.status, t.error, t.finished_at = "blocked", report.get("blocker"), now()
             return
 
@@ -380,7 +390,8 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
             await emit("task_waiting", f"{task.key} is implemented and waits for the tasks it builds on to be merged",
                        project_id=project_id, agent_role=task.agent_role, task_id=task_id)
             if not await wait_for_dependencies(project_id, task_id):
-                await _block_on_dependency(project_id, task)
+                if not await stopped_by_person(project_id, task_id):
+                    await _block_on_dependency(project_id, task)
                 return
             # Bring in what they finally merged (it may have changed in review), so this is reviewed against it.
             name, email = author_for(task.agent_role)
@@ -411,6 +422,8 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
                                      brief=review_brief(task, report, diff), ctx=lead_ctx,
                                      result_tool=results.REVIEW, workflow_id=wf_id,
                                      effort=effort_for(task.complexity))
+        if review.status == "stopped" and await stopped_by_person(project_id, task_id):
+            return
         raise_for_outcome(review, f"review of {task.key}")
         if not review.ok or not review.result:
             await _set_task(task_id, status="failed", finished_at=now(),
@@ -440,6 +453,13 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
             continue
         await emit("review_approved", f"Tech Lead approved {task.key}", project_id=project_id,
                    agent_role="tech_lead", task_id=task_id)
+        if (cfg.approvals or {}).get("merge") and diff["files"]:
+            # The person merges it (or sends it back) from the task; nothing waits here meanwhile.
+            await _set_task(task_id, status="awaiting_merge")
+            await emit("approval_requested", f"{task.key} is approved by the Tech Lead and waits for your OK to "
+                       "merge into main", project_id=project_id, agent_role="tech_lead", task_id=task_id,
+                       payload={"gate": "merge"})
+            return
 
         # ---- integration --------------------------------------------------------------------
         merged = {"merged": True, "sha": None, "conflicts": []}
@@ -473,6 +493,26 @@ async def run_task(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
         return
 
 
+async def stopped_by_person(project_id: str, task_id: uuid.UUID) -> bool:
+    """If the person stopped this task, put it where they asked (on hold, or skipped) and say so."""
+    key = TASK_STOP_KEY.format(task_id=task_id)
+    mode = await get_redis().get(key)
+    if not mode:
+        return False
+    await get_redis().delete(key)
+    async with session_scope() as db:
+        t = await db.get(Task, task_id)
+        if mode == "skip":
+            t.status, t.finished_at, t.error = "dropped", now(), "Skipped by you."
+        else:
+            t.status = "held"
+        k, role = t.key, t.agent_role
+    await emit("task_dropped" if mode == "skip" else "task_held",
+               f"{k} " + ("skipped by you" if mode == "skip" else "put on hold by you"), project_id=project_id,
+               agent_role=role, task_id=task_id)
+    return True
+
+
 UNBLOCK_FACTS = (
     "Facts about the sandbox that explain most blockers:\n"
     "- Packages download only when run_command is called with install=true and the command is a plain package-"
@@ -493,6 +533,7 @@ async def escalate(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
         if task is None or task.escalations >= MAX_ESCALATIONS:
             return False
         task.escalations += 1
+        can_ask = cfg.ask_policy != "never"
         criteria = "\n".join(f"- {c}" for c in task.acceptance_criteria) or "- (none)"
         brief = (
             f"Task {task.key} — {task.title} ({ROLES[task.agent_role].name}) is stuck, and the tasks after it "
@@ -506,14 +547,18 @@ async def escalate(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
             "Decide:\n- retry, with concrete guidance (and a revised description or acceptance criteria if the "
             "scope must change, for example to remove something the sandbox makes impossible), when the task can "
             "be done;\n- drop, when it cannot or need not be done; the tasks after it then go ahead without it, so "
-            "say in the diagnosis what they must not rely on.")
+            "say in the diagnosis what they must not rely on."
+            + ("\n- ask, only when the decision belongs to the person you work for (a product choice, a "
+               "credential, an external account) and you cannot reasonably decide it yourself."
+               if can_ask else ""))
         key, role, worktree, branch = task.key, task.agent_role, task.worktree, task.branch
     await emit("task_escalated", f"Tech Lead is looking into stuck task {key}", project_id=project_id,
                agent_role="tech_lead", task_id=task_id)
     lead_ctx = make_ctx(project_id, cfg, "tech_lead", worktree=worktree, branch=branch, task_id=task_id)
     async with _global_slots:
         outcome = await run_agent(project_id=project_id, role="tech_lead", purpose="unblock", brief=brief,
-                                  ctx=lead_ctx, result_tool=results.UNBLOCK, workflow_id=wf_id, effort="high")
+                                  ctx=lead_ctx, result_tool=results.unblock_tool(can_ask), workflow_id=wf_id,
+                                  effort="high")
     raise_for_outcome(outcome, f"unblocking {key}")
     if not outcome.ok or not outcome.result:
         return False
@@ -523,6 +568,11 @@ async def escalate(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
         if d["decision"] == "drop":
             task.status, task.finished_at = "dropped", now()
             task.error = f"Dropped by the Tech Lead: {d['diagnosis']}"[:2000]
+        elif d["decision"] == "ask":
+            task.status, task.question = "needs_input", d["question"]
+            task.error = f"The Tech Lead needs your decision. Diagnosis: {d['diagnosis']}"[:2000]
+            if fresh_budget:
+                task.iterations = 0
         else:
             if d.get("description"):
                 task.description = d["description"]
@@ -537,9 +587,107 @@ async def escalate(project_id: str, wf_id: uuid.UUID, task_id: uuid.UUID, cfg: P
         await emit("task_dropped", f"Tech Lead dropped {key}: {d['diagnosis'][:200]}", project_id=project_id,
                    agent_role="tech_lead", task_id=task_id)
         return False
+    if d["decision"] == "ask":
+        await emit("question_asked", f"{key} needs your decision: {d['question'][:240]}", project_id=project_id,
+                   agent_role="tech_lead", task_id=task_id, payload={"question": d["question"]})
+        return False
     await emit("task_unblocked", f"Tech Lead redirected {key}: {d['guidance'][:200]}", project_id=project_id,
                agent_role="tech_lead", task_id=task_id)
     return True
+
+
+async def merge_for_person(project_id: str, task_id: uuid.UUID, how: str) -> dict:
+    """Merge a task's branch into main because the person said so (approved a waiting merge, or accepted work the
+    Tech Lead did not). On a conflict the task goes back to its engineer to resolve."""
+    async with session_scope() as db:
+        task = await db.get(Task, task_id)
+        mr = (await db.execute(select(MergeReview).where(MergeReview.task_id == task_id)
+                               .order_by(MergeReview.created_at.desc()).limit(1))).scalar_one_or_none()
+        if mr is None or mr.status == "merged":
+            mr = MergeReview(project_id=task.project_id, task_id=task_id, branch=task.branch, decision="approved",
+                             summary=f"Merged by the person: {how}.", issues=[], status="open")
+            db.add(mr)
+            await db.flush()
+        mr_id = mr.id
+    merged = await merge_into_main(project_id, task)
+    async with session_scope() as db:
+        mr = await db.get(MergeReview, mr_id)
+        t = await db.get(Task, task_id)
+        if not merged["merged"]:
+            mr.status, mr.conflicts = "conflict", merged.get("conflicts") or []
+            t.status = "pending"  # back to its engineer through the scheduler
+            t.review_feedback = ("You approved this, but it could not be merged because main changed meanwhile. "
+                                 "Resolve the conflicts with main and resubmit. " + (merged.get("detail") or "")[:1500])
+        else:
+            mr.status, mr.merge_sha = "merged", merged.get("sha")
+            t.status, t.finished_at, t.review_feedback, t.error, t.question = "done", now(), None, None, None
+        key, role = t.key, t.agent_role
+    if merged["merged"]:
+        await emit("merge_completed", f"{key} merged into main by you ({how})", project_id=project_id,
+                   agent_role=role, task_id=task_id, payload={"sha": merged.get("sha")})
+        try:
+            await get_runner().remove_worktree(project_id, task.worktree)
+        except RunnerError:
+            pass
+    return merged
+
+
+async def waiting_on_person(project_id: str) -> list[str]:
+    async with session_scope() as db:
+        rows = (await db.execute(select(Task).where(Task.project_id == uuid.UUID(project_id),
+                                                    Task.status.in_(WAITING_ON_PERSON)).order_by(Task.position))
+                ).scalars().all()
+    return [f"{t.key} {WAITING_ON_PERSON[t.status]}" for t in rows]
+
+
+async def request_fix(project_id: str, wf_id: uuid.UUID, problem: str, source: str | None = None) -> None:
+    """Queue a problem the person wants fixed; the scheduler turns it into a repair task at its next pass."""
+    async with session_scope() as db:
+        wf = await db.get(WorkflowExecution, wf_id)
+        state = dict(wf.state or {})
+        state["fix_requests"] = [*(state.get("fix_requests") or []), {"problem": problem, "source": source}]
+        wf.state = state
+
+
+async def absorb_fix_requests(project_id: str, wf_id: uuid.UUID, cfg: ProjectConfig) -> int:
+    """Turn the person's queued fix requests into repair tasks, each planned by the Tech Lead."""
+    from .planning import create_tasks  # planning does not import this module; keep the dependency one-way
+
+    async with session_scope() as db:
+        wf = await db.get(WorkflowExecution, wf_id)
+        state = dict(wf.state or {})
+        requests = state.get("fix_requests") or []
+        if not requests:
+            return 0
+        start = int(state.get("fix_counter") or 0)
+        state["fix_requests"], state["fix_counter"] = [], start + len(requests)
+        wf.state = state
+    rnd = await round_of(wf_id)
+    created = 0
+    for n, req in enumerate(requests, start=start + 1):
+        async with session_scope() as db:
+            keys = set((await db.execute(select(Task.key).where(Task.project_id == uuid.UUID(project_id)))).scalars())
+        prefix = f"{rnd.prefix}F{n}"
+        brief = (
+            "The person you work for wants this problem fixed:\n<problem>\n" + req["problem"][:6000] + "\n</problem>\n"
+            + (f"It came from: {req['source'][:2000]}\n" if req.get("source") else "")
+            + "\nInvestigate with your tools first (read the code, run the relevant tests) so the task names the "
+            "real cause and the files involved. Then submit the repair work, normally exactly ONE task with "
+            f"clear acceptance criteria; split only if it truly needs different specialists. Keys {prefix}-01, "
+            f"{prefix}-02, ... and type 'bugfix'.\n\n" + UNBLOCK_FACTS)
+        outcome = await run_agent(project_id=project_id, role="tech_lead", purpose="triage", brief=brief,
+                                  ctx=make_ctx(project_id, cfg, "tech_lead"), result_tool=results.bug_tasks_tool(keys),
+                                  workflow_id=wf_id)
+        raise_for_outcome(outcome, "planning a fix")
+        if not outcome.ok or not outcome.result:
+            await emit("fix_failed", f"The Tech Lead could not plan the fix: {outcome.error}", project_id=project_id,
+                       agent_role="tech_lead")
+            continue
+        made = await create_tasks(project_id, outcome.result["tasks"], "tech_lead")
+        created += len(made)
+        await emit("fix_planned", f"Fix planned: {', '.join(t.key for t in made)}", project_id=project_id,
+                   agent_role="tech_lead", payload={"tasks": [t.key for t in made]})
+    return created
 
 
 async def _block_on_dependency(project_id: str, task: Task) -> None:
@@ -576,10 +724,18 @@ async def _schedule(project_id: str, wf_id: uuid.UUID, cfg: ProjectConfig,
             if stop:
                 pause = WorkflowPause(f"{stop} requested", status="interrupted")
         if pause is None:
+            try:
+                await absorb_fix_requests(project_id, wf_id, cfg)
+            except WorkflowPause as exc:
+                pause = exc
+        if pause is None:
             await refresh_ready(project_id)
             for t in await claim_ready(project_id, max(1, cfg.max_concurrent_agents) - len(running)):
                 running[asyncio.create_task(run_task(project_id, wf_id, t.id, cfg), name=f"task-{t.key}")] = t.id
         if not running:
+            if pause is None and (waiting := await waiting_on_person(project_id)):
+                # Everything that can run has; the rest needs the person. Stop and say exactly what.
+                pause = WorkflowPause("Waiting for you: " + "; ".join(waiting))
             break
         # Wake on a finished task, and also every few seconds: a task entering review makes its dependents
         # startable without finishing anything.

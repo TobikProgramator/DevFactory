@@ -276,6 +276,8 @@ async def git_op(pid: str, op: str, req: GitReq) -> dict:
             return {"aborted": True}
         case "branches":
             return {"branches": await gitops.branches(pid)}
+        case "revert":
+            return await gitops.revert(pid, req.sha or "", req.message, author)
         case "file_at":
             return {"content": await gitops.file_at(pid, req.ref, req.path or "")}
         case "reset_main":

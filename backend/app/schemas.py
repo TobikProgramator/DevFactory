@@ -86,8 +86,14 @@ class ProjectConfigIn(BaseModel):
     budget_tokens: int | None = Field(None, ge=0)
     cpu_limit: float | None = Field(None, gt=0, le=8)
     memory_mb: int | None = Field(None, ge=512, le=8192)
+    ask_policy: Literal["never", "blockers"] | None = None
+    approvals: dict[Literal["plan", "merge", "delivery"], bool] | None = None
+    round_budget_usd: float | None = Field(None, gt=0)
+    round_minutes: int | None = Field(None, ge=5, le=24 * 60)
     clear_budget_usd: bool = False
     clear_budget_tokens: bool = False
+    clear_round_budget_usd: bool = False
+    clear_round_minutes: bool = False
     confirm_full_network: bool = False
 
 
@@ -102,6 +108,10 @@ class ProjectConfigOut(ORM):
     budget_tokens: int | None
     cpu_limit: float
     memory_mb: int
+    ask_policy: str = "blockers"
+    approvals: dict[str, bool] = {}
+    round_budget_usd: float | None = None
+    round_minutes: int | None = None
 
 
 class ProjectIn(BaseModel):
@@ -198,6 +208,8 @@ class TaskOut(ORM):
     result_summary: str | None
     review_feedback: str | None
     error: str | None
+    question: str | None = None
+    escalations: int = 0
     created_by_role: str | None
     position: int
     created_at: datetime

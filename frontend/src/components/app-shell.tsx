@@ -454,6 +454,18 @@ function NavLink({ item, pathname, collapsed }: { item: NavItem; pathname: strin
       {active && <span className="absolute -left-2 top-2 h-4 w-[3px] rounded-r-full bg-accent" aria-hidden />}
       <Icon className={cn("h-4 w-4 shrink-0 transition-colors duration-150", active ? HUE_TEXT[hue] : "text-faint group-hover:text-muted")} aria-hidden />
       <span className={cn("truncate", collapsed && "md:hidden")}>{label}</span>
+      {href === "/attention" && <NeedsYouCount collapsed={collapsed} />}
     </Link>
+  );
+}
+
+/** How many things wait for the person, on the "Needs you" link. Only items that need an action count. */
+function NeedsYouCount({ collapsed }: { collapsed: boolean }) {
+  const { data } = useSWR<{ severity: string }[]>("/attention", { refreshInterval: 20_000 });
+  const n = (data ?? []).filter((i) => i.severity === "action").length;
+  if (!n) return null;
+  return (
+    <span className={cn("ml-auto rounded-full bg-amber/15 px-1.5 font-mono text-2xs leading-4 text-amber",
+      collapsed && "md:absolute md:right-0.5 md:top-0.5 md:ml-0")} aria-label={`${n} need you`}>{n}</span>
   );
 }

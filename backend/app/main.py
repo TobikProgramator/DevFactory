@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from . import tools  # noqa: F401  (registers all tools)
-from .api import auth, github, me, projects, providers, system, usage, work, workspace, ws
+from .api import auth, control, github, me, projects, providers, system, usage, work, workspace, ws
 from .api.deps import api_rate_limit
 from .core.config import get_settings
 from .core.db import session_scope
@@ -64,6 +64,7 @@ async def unhandled(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"detail": "Internal server error"}, status_code=500)
 
 
-for r in (auth.router, me.router, github.router, projects.router, work.router, workspace.router, usage.router, providers.router, system.router):
+for r in (auth.router, me.router, github.router, projects.router, work.router, control.router, workspace.router, usage.router,
+          providers.router, system.router):
     app.include_router(r, prefix="/api", dependencies=[Depends(api_rate_limit)])
 app.include_router(ws.router)

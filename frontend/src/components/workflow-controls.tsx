@@ -8,6 +8,7 @@ import { useSWRConfig } from "swr";
 import { api, errorMessage } from "@/lib/api";
 import type { ProjectSummary } from "@/lib/types";
 
+import { AskForFix } from "./attention";
 import { ModelPicker } from "./ui/model-picker";
 import { Button, Field, Modal, Notice } from "./ui/primitives";
 
@@ -115,9 +116,12 @@ export function WorkflowControls({ project, size = "md" }: { project: ProjectSum
         )}
         {wf && !project.is_running && !finished && (
           <Button variant="primary" size={size} busy={busy === "resume"} onClick={() => begin("resume")}>
-            <Play className="h-3.5 w-3.5" /> {wf.status === "failed" ? "Retry from checkpoint" : "Resume"}
+            <Play className="h-3.5 w-3.5" />
+            {(wf.pause_reason ?? "").startsWith("Waiting for your approval") ? "Approve and continue"
+              : wf.status === "failed" || wf.status === "interrupted" ? "Resume and fix what failed" : "Resume"}
           </Button>
         )}
+        {wf && <AskForFix projectId={project.id} size={size} variant="ghost" />}
         {wf && finished && !project.is_running && (
           <Button variant="primary" size={size} busy={busy === "change"} onClick={() => begin("change")}>
             <PencilLine className="h-3.5 w-3.5" /> Request a change

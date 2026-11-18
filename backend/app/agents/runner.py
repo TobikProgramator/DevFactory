@@ -18,7 +18,7 @@ from ..models import AgentMessage, AgentRun, ApiUsage
 from ..providers import pricing
 from ..providers.base import LLMProvider, LLMRequest, LLMResponse, ProviderError, Usage
 from ..providers.registry import default_model, resolve
-from ..services.budget import BudgetExceeded, check_budgets, effective_agent_config
+from ..services.budget import BudgetExceeded, check_budgets, check_round_budget, effective_agent_config
 from ..tools.base import ToolContext, execute_tool, specs_for
 from .catalog import ROLES
 from .prompts import system_prompt
@@ -26,6 +26,9 @@ from .results import ResultTool
 
 log = get_logger("agent")
 STOP_KEY = "devfactory:wf:stop:{project_id}"
+# The person stopping one task ("hold" or "skip"), and messages for an agent while it works.
+TASK_STOP_KEY = "devfactory:task:stop:{task_id}"
+INBOX_KEY = "devfactory:run:inbox:{run_id}"
 REVIEW_PURPOSES = {"review", "plan", "triage", "delivery", "security", "unblock"}
 
 
@@ -40,6 +43,24 @@ class AgentOutcome:
     @property
     def ok(self) -> bool:
         return self.status == "completed"
+
+
+async def _task_stop(task_id: uuid.UUID) -> str | None:
+    try:
+        return await get_redis().get(TASK_STOP_KEY.format(task_id=task_id))
+    except Exception:  # noqa: BLE001 - Redis trouble must not stop work
+        return None
+
+
+async def _drain_inbox(run_id: uuid.UUID) -> list[str]:
+    try:
+        key = INBOX_KEY.format(run_id=run_id)
+        items = await get_redis().lrange(key, 0, -1)
+        if items:
+            await get_redis().ltrim(key, len(items), -1)
+        return [i if isinstance(i, str) else i.decode() for i in items]
+    except Exception:  # noqa: BLE001
+        return []
 
 
 async def stop_requested(project_id: str) -> str | None:
@@ -93,20 +114,34 @@ async def _set_activity(run_id: uuid.UUID, project_id: str, role: str, activity:
                payload={"activity": activity, "run_id": str(run_id)}, persist=False)
 
 
-def _elide_old_tool_output(messages: list[dict[str, Any]], budget_chars: int = 320_000) -> None:
-    """Keep non-Anthropic conversations inside small context windows by stubbing old tool output.
+KEEP_RECENT = 8          # the latest messages stay exactly as they were
+COMPACT_AT = 160_000     # characters of history (roughly 40k tokens) before older turns are shortened
+BIG_INPUT = 600          # a tool argument longer than this (a whole file being written) is summarised
 
-    Not applied to Anthropic, whose current models reject edited history that carries thinking blocks
-    and have a 1M-token window.
+
+def _elide_old_tool_output(messages: list[dict[str, Any]], budget_chars: int = COMPACT_AT) -> None:
+    """Keep a long run's history small, because every step re-sends all of it.
+
+    Older turns keep what happened (which tool, which file, the start of each result) but lose the bulk: long tool
+    output, the full contents of files the agent wrote, and the provider's replayed reasoning, which a model only
+    needs for its most recent turn. The task brief and the latest turns are never touched. Not applied to
+    Anthropic, whose current models reject edited history that carries thinking blocks.
     """
     size = sum(len(json.dumps(m, default=str)) for m in messages)
     if size <= budget_chars:
         return
-    for m in messages[1:-8]:
+    for m in messages[1:-KEEP_RECENT]:
         if m["role"] == "tool":
             for r in m["results"]:
                 if len(r["content"]) > 400:
                     r["content"] = r["content"][:200] + "\n[earlier output elided to save context; re-run if needed]"
+        elif m["role"] == "assistant":
+            m.pop("native", None)  # rebuilt from text and tool calls; older reasoning is not needed again
+            for call in m.get("tool_calls") or []:
+                for key, value in list((call.get("input") or {}).items()):
+                    if isinstance(value, str) and len(value) > BIG_INPUT:
+                        call["input"][key] = f"{value[:160]}\n[{len(value):,} characters elided from history; the " \
+                                             "file on disk is the current version]"
 
 
 async def _finish(run_id: uuid.UUID, project_id: str, role: str, status: str, *, result: dict | None = None,
@@ -177,10 +212,13 @@ async def run_agent(*, project_id: str, role: str, purpose: str, brief: str, ctx
         stop = await stop_requested(project_id)
         if stop:
             return await fail("interrupted", f"workflow {stop} requested")
+        if ctx.task_id and (task_stop := await _task_stop(ctx.task_id)):
+            return await fail("stopped", f"stopped by you ({task_stop})")
         try:
             async with session_scope() as db:
                 _, cfg_now = await effective_agent_config(db, role, pid)
                 await check_budgets(db, pid, role, cfg_now)
+                await check_round_budget(db, workflow_id)
         except BudgetExceeded as exc:
             await emit("budget_exceeded", exc.detail, project_id=project_id, agent_role=role,
                        payload={"scope": exc.scope})
@@ -247,9 +285,15 @@ async def run_agent(*, project_id: str, role: str, purpose: str, brief: str, ctx
             results.append({"tool_call_id": call.id, "name": call.name, "content": content, "is_error": is_error})
         tool_msg: dict[str, Any] = {"role": "tool", "results": results}
         remaining = max_turns - turn - 1
+        notes = []
+        for text in await _drain_inbox(run_id):
+            notes.append(f"[message from the person you work for] {text}\nTake this into account from now on.")
+            await transcript.add("user", "message", text, from_role="user", to_role=role)
         if final is None and remaining in (5, 2) and result_tool:
-            tool_msg["note"] = (f"[platform] You have {remaining} model turns left in this run. Wrap up and call "
-                                f"`{result_tool.name}` with an honest account of what is done and what is not.")
+            notes.append(f"[platform] You have {remaining} model turns left in this run. Wrap up and call "
+                         f"`{result_tool.name}` with an honest account of what is done and what is not.")
+        if notes:
+            tool_msg["note"] = "\n\n".join(notes)
         messages.append(tool_msg)
         if final is not None:
             await _finish(run_id, project_id, role, "completed", result=final, task_id=ctx.task_id, purpose=purpose)

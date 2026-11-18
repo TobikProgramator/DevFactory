@@ -6,7 +6,9 @@ import uuid
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import Agent, AgentConfig, ApiUsage, ProjectConfig
+from datetime import datetime, timezone
+
+from ..models import Agent, AgentConfig, AgentRun, ApiUsage, ProjectConfig, WorkflowExecution
 
 TOKENS = ApiUsage.input_tokens + ApiUsage.output_tokens + ApiUsage.cache_read_tokens + ApiUsage.cache_write_tokens
 
@@ -60,3 +62,38 @@ async def check_budgets(db: AsyncSession, project_id: uuid.UUID, role: str, agen
         if agent_cfg.budget_tokens is not None and tokens >= agent_cfg.budget_tokens:
             raise BudgetExceeded("agent", f"{role} token budget of {agent_cfg.budget_tokens:,} reached on this "
                                           f"project ({tokens:,} used).")
+
+
+ROUND_BUDGET = "Round budget"
+ROUND_TIME = "Round time limit"
+
+
+async def check_round_budget(db: AsyncSession, workflow_id: uuid.UUID | None) -> None:
+    """Raise BudgetExceeded when this round of work has cost or run more than the project allows before asking.
+
+    Each resume after such a pause grants the same amount again: the cost limit grows by one more budget, and the
+    time limit counts from the moment the round was last started.
+    """
+    if workflow_id is None:
+        return
+    wf = await db.get(WorkflowExecution, workflow_id)
+    if wf is None:
+        return
+    pc = (await db.execute(select(ProjectConfig).where(ProjectConfig.project_id == wf.project_id))).scalar_one_or_none()
+    if pc is None or (pc.round_budget_usd is None and pc.round_minutes is None):
+        return
+    state = wf.state or {}
+    if pc.round_budget_usd is not None:
+        allowed = pc.round_budget_usd * (1 + int(state.get("budget_extensions") or 0))
+        spent = (await db.execute(select(func.coalesce(func.sum(ApiUsage.cost_usd), 0.0))
+                                  .join(AgentRun, AgentRun.id == ApiUsage.agent_run_id)
+                                  .where(AgentRun.workflow_id == wf.id))).scalar_one()
+        if float(spent or 0) >= allowed:
+            raise BudgetExceeded("round", f"{ROUND_BUDGET} of ${allowed:.2f} reached (${float(spent):.2f} spent). "
+                                          "Resume to allow the same amount again.")
+    if pc.round_minutes is not None and state.get("run_started_at"):
+        since = datetime.fromisoformat(state["run_started_at"])
+        minutes = (datetime.now(timezone.utc) - since).total_seconds() / 60
+        if minutes >= pc.round_minutes:
+            raise BudgetExceeded("round", f"{ROUND_TIME} of {pc.round_minutes} minutes reached. Resume to give it "
+                                          f"another {pc.round_minutes} minutes.")

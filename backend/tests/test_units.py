@@ -341,3 +341,25 @@ def test_a_network_failure_without_network_is_explained_not_blamed_on_the_sandbo
     assert "no external network access" in no_network_hint("Could not resolve host: pypi.org", off, egress=False)
     out = format_exec({"exit_code": 1, "duration": 1.0, "stdout": dns, "stderr": "", "hint": hint})
     assert out.endswith(hint.strip())
+
+
+def test_a_long_run_sheds_the_bulk_of_its_older_turns_but_keeps_the_brief_and_recent_work():
+    from app.agents.runner import KEEP_RECENT, _elide_old_tool_output
+
+    big = "x" * 5000
+    messages = [{"role": "user", "content": "the task brief " + big}]
+    for i in range(30):
+        messages.append({"role": "assistant", "text": f"step {i}", "native": {"kind": "openai_responses", "output": [big]},
+                         "tool_calls": [{"id": f"c{i}", "name": "write_file", "input": {"path": f"f{i}.ts", "content": big}}]})
+        messages.append({"role": "tool", "results": [{"tool_call_id": f"c{i}", "name": "write_file", "content": big}]})
+    _elide_old_tool_output(messages)
+    old, recent = messages[1:-KEEP_RECENT], messages[-KEEP_RECENT:]
+    assert messages[0]["content"].endswith(big)  # the brief is never touched
+    first_call = old[0]["tool_calls"][0]["input"]
+    assert "native" not in old[0] and first_call["path"] == "f0.ts" and "5,000 characters elided" in first_call["content"]
+    assert "elided" in old[1]["results"][0]["content"]
+    assert all(m.get("native") or m["role"] == "tool" for m in recent)  # the latest turns stay exactly as they were
+    assert recent[-1]["results"][0]["content"] == big
+    small = [{"role": "user", "content": "brief"}, {"role": "assistant", "text": "x", "native": {"a": 1}, "tool_calls": []}]
+    _elide_old_tool_output(small)
+    assert small[1]["native"] == {"a": 1}  # short histories are left alone
