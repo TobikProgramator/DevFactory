@@ -221,7 +221,7 @@ async def security_review(project_id: str, wf_id: uuid.UUID) -> int:
 async def phase_qa(project_id: str, wf_id: uuid.UUID) -> None:
     await run_implementation(project_id, wf_id)  # finish anything left runnable after a resume
     rnd = await round_of(wf_id)
-    if rnd.is_change and not rnd.needs("security_engineer"):
+    if rnd.sized and not rnd.needs("security_engineer"):
         # Verified by the platform's own test run (with repair if it fails). The Security Engineer reviews a
         # change only when the Tech Lead asked for it; the first build and unsized rounds always get the review.
         passed = await repair_loop(project_id, wf_id)

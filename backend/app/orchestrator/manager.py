@@ -74,7 +74,10 @@ async def start(project_id: str) -> WorkflowExecution:
             if wf is None or wf.status in ("completed", "cancelled"):
                 if wf is not None and wf.status == "completed":
                     raise WorkflowConflict("This project's workflow has already completed.")
-                wf = WorkflowExecution(project_id=pid, status="pending", phase="requirements", state={})
+                # A brand-new build is sized first ("auto": the Tech Lead involves only the agents it needs).
+                # Restarting a cancelled build continues with the plan and documents it already has.
+                wf = WorkflowExecution(project_id=pid, status="pending", phase="requirements",
+                                       state={"mode": "auto"} if wf is None else {})
                 db.add(wf)
                 await db.flush()
             elif wf.status not in RESUMABLE and wf.status != "running":

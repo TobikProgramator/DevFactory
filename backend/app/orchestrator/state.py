@@ -114,14 +114,16 @@ class Round:
 
     @property
     def quick(self) -> bool:
-        """A quick change skips everything a small change does not need: the requirements, architecture and
-        design documents, the security review and the Tech Lead's delivery review. It keeps what protects the
-        code: a plan, implementation on a branch, review before merging, and the platform's own test run."""
-        return self.is_change and self.mode == "quick"
+        """A quick round skips everything small work does not need: the requirements, architecture and design
+        documents, the security review and the Tech Lead's delivery review. It keeps what protects the code:
+        a plan, implementation on a branch, review before merging, and the platform's own test run."""
+        return self.mode == "quick"
 
-    def __post_init__(self) -> None:
-        if not self.is_change:
-            self.mode, self.team = "full", None  # the first build always runs the whole process
+    @property
+    def sized(self) -> bool:
+        """Whether the Tech Lead sized this round (and so decided who takes part). Rounds started before
+        sizing existed, or explicitly asked to run the whole process, are not sized: everyone takes part."""
+        return self.mode == "quick" or self.team is not None
 
     def needs(self, role: str) -> bool:
         """Whether this round involves a specialist. Work is delegated only to the agents a change needs."""
@@ -144,10 +146,12 @@ async def round_of(workflow_id: uuid.UUID) -> Round:
         wf = await db.get(WorkflowExecution, workflow_id)
         state = (wf.state or {}) if wf else {}
         number = int(state.get("round") or 1)
-        if number <= 1:
-            return Round()
         mode = state.get("mode")
         team = state.get("team")
+        if number <= 1:
+            # The first build: nothing earlier to tell apart from, so no `since`. It is sized like any change.
+            return Round(mode=mode if mode in ("auto", "quick") else "full",
+                         team=frozenset(team) if isinstance(team, list) else None)
         return Round(number=number, request=str(state.get("request") or ""), since=wf.created_at,
                      mode=mode if mode in ("auto", "quick") else "full",
                      team=frozenset(team) if isinstance(team, list) else None)

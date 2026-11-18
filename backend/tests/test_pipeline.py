@@ -110,6 +110,8 @@ async def test_full_autonomous_pipeline(scripted_provider):
         assert wf.status == "completed", f"{wf.status}: {wf.error or wf.pause_reason}"
         assert wf.phase == "done" and wf.repair_iteration == 1
         assert wf.state["verification_passed"] is True and wf.state["security_done"] is True
+        # the Tech Lead sized it as large and asked for every specialist, so the whole process ran
+        assert wf.state["mode"] == "full" and len(wf.state["team"]) == 4
 
         async with session_scope() as db:
             project = await db.get(Project, pid)
@@ -277,6 +279,52 @@ async def test_full_autonomous_pipeline(scripted_provider):
             versions[a.kind] = max(versions.get(a.kind, 0), a.version)
         assert versions["prd"] == 2 and versions["design_spec"] == 2 and versions["security_report"] == 2
         assert versions["architecture"] == 3 and tasks["C4-T-001"].status == "done"
+    finally:
+        await manager.shutdown()
+        await runner.destroy_project(spid)
+
+
+async def test_a_small_project_is_built_directly_by_one_engineer(scripted_provider):
+    """A brief that asks for something simple: the Tech Lead sizes it as small and plans it in the same step.
+    One engineer builds it with its tests and manifest; it is reviewed, tested and delivered. No Project
+    Manager, Architect, Designer or Security Engineer, and no delivery review."""
+    runner = get_runner()
+    async with session_scope() as db:
+        project = Project(name="Simple calc", slug=f"simple-{uuid.uuid4().hex[:8]}",
+                          description="I want a simple calculator module with a modern feel.")
+        db.add(project)
+        await db.flush()
+        db.add(ProjectConfig(project_id=project.id, services=[]))
+        pid = project.id
+    spid = str(pid)
+    try:
+        await manager.start(spid)
+
+        async def finished():
+            wf = await _workflow(pid)
+            return wf if wf.status in ("completed", "failed", "paused", "cancelled") else None
+        wf = await _wait(finished, what="small project to finish")
+        assert wf.status == "completed", f"{wf.status}: {wf.error or wf.pause_reason}"
+        assert wf.state["mode"] == "quick" and wf.state["team"] == [] and wf.state["ready"] is True
+        assert wf.state["verification_passed"] is True and "security_done" not in wf.state
+        brief = fake_llm.state["build_sizing_brief"]
+        assert "A new project has been requested" in brief and "Do not create separate tasks for scaffolding" in brief
+        async with session_scope() as db:
+            runs = (await db.execute(select(AgentRun).where(AgentRun.project_id == pid).order_by(AgentRun.created_at))).scalars().all()
+            tasks = (await db.execute(select(Task).where(Task.project_id == pid))).scalars().all()
+            kinds = {a.kind for a in (await db.execute(select(Artifact).where(Artifact.project_id == pid))).scalars()}
+            project = await db.get(Project, pid)
+        assert [(r.agent_role, r.purpose) for r in runs] == [
+            ("tech_lead", "plan"), ("backend_engineer", "implement"), ("tech_lead", "review")]
+        assert [(t.key, t.status) for t in tasks] == [("T-001", "done")]
+        assert kinds == {"plan", "test_report", "delivery_summary"}, "no requirements, architecture, design or security documents"
+        assert project.status == "delivered"
+        tree = {e["path"] for e in (await runner.tree(spid))["entries"]}
+        assert {"calc.py", "devfactory.json", "docs/IMPLEMENTATION_PLAN.md"} <= tree and "docs/PRD.md" not in tree
+        # and it can still take a change afterwards, like any project
+        await manager.start_change(spid, "Add a negation function to the calculator.", "auto")
+        wf2 = await _wait(finished, what="change on the small project")
+        assert wf2.status == "completed" and wf2.state["round"] == 2 and wf2.state["mode"] == "quick"
     finally:
         await manager.shutdown()
         await runner.destroy_project(spid)

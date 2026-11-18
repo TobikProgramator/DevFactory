@@ -74,8 +74,7 @@ async def _write_document(project_id: str, wf_id: uuid.UUID, kind: str, brief: s
                          f"docs: add {title}" + (f" for change {rnd.number}" if rnd.is_change else ""), role)
 
 
-NOT_WRITTEN = ("(Not written for this change: that specialist was not needed. Work from the change request and "
-               "the code.)")
+NOT_WRITTEN = "(Not written: that specialist was not needed for this work. Work from the request and the code.)"
 
 
 async def _document(project_id: str, kind: str, rnd) -> object | None:
@@ -100,37 +99,66 @@ async def size_and_plan(project_id: str, wf_id: uuid.UUID, rnd) -> None:
     (a quick round); a large one continues through requirements, architecture and design first (a full round).
     """
     project, cfg = await load_project(project_id)
-    brief = (
-        "A change has been requested. Decide how big it is, and if it is small, plan it now.\n\n" + CHANGE_RULES + "\n\n"
-        "Look at the code first (list_dir, read_file) to see where the change belongs.\n\n"
-        "size = small: a contained change you can plan confidently from the request and the code. Appearance, "
-        "wording, configuration, a bug fix, or a modest addition to something that exists, even across a few "
-        "files. It goes straight to implementation: no requirements or design documents are written.\n"
-        "size = large: a new feature area, a change to the data model or to an API contract other code depends "
-        "on, a redesign across many parts, security-sensitive work, or a request too unclear to plan without "
-        "writing its requirements down first. You plan it afterwards; submit no tasks now. In `specialists`, "
-        "name only the ones this change really needs, because each one adds time:\n"
-        + "".join(f"  - {role} ({ROLES[role].name}): {why}.\n" for role, why in results.CHANGE_SPECIALISTS.items())
-        + "  Leave out anyone whose work would not change what gets built. An empty list is fine: then you plan "
-        "the change from the request and the code.\n"
-        "When a contained change could go either way, choose small: speed matters, and every task is reviewed "
-        "and tested either way.\n\n"
-        "If small, plan it: the roles available are "
-        + ", ".join(f"{r} ({ROLES[r].name})" for r in results.BUILDER_ROLES) + ".\n"
-        "- Plan the smallest thing that does what was asked. Each task is implemented by one agent on its own "
-        "git branch and merged after your review.\n"
-        "- Normally that is ONE task for the one engineer best suited to it. When the request has clearly "
-        "independent parts, make them separate tasks with no dependency between them, on different files, so "
-        "they are worked on at the same time.\n"
-        + ONE_TASK_RULE +
+    specialists = "".join(f"  - {role} ({ROLES[role].name}): {why}.\n" for role, why in results.CHANGE_SPECIALISTS.items())
+    roles = ", ".join(f"{r} ({ROLES[r].name})" for r in results.BUILDER_ROLES)
+    common = (
         "- Set each task's complexity honestly (S, M or L): it decides how much investigation, verification and "
-        "reasoning effort the engineer puts in. S is a change you could describe in a sentence and check with "
-        "the existing tests.\n"
+        "reasoning effort the engineer puts in. S is something you could describe in a sentence and check with "
+        "a test.\n"
         "- In `relevant_files`, list the exact paths the engineer will need (the files to change and their "
-        "tests). They are handed those files up front, which saves them looking.\n"
-        "- If the repository has no root devfactory.json manifest with a working test command, have a task add "
-        "it, because the platform verifies `main` with it.\n- Keys: T-001, T-002...\n\n"
-        + client_request(project, rnd.request))
+        "tests). They are handed existing files up front, which saves them looking.\n")
+    if rnd.is_change:
+        brief = (
+            "A change has been requested. Decide how big it is, and if it is small, plan it now.\n\n" + CHANGE_RULES + "\n\n"
+            "Look at the code first (list_dir, read_file) to see where the change belongs.\n\n"
+            "size = small: a contained change you can plan confidently from the request and the code. Appearance, "
+            "wording, configuration, a bug fix, or a modest addition to something that exists, even across a few "
+            "files. It goes straight to implementation: no requirements or design documents are written.\n"
+            "size = large: a new feature area, a change to the data model or to an API contract other code depends "
+            "on, a redesign across many parts, security-sensitive work, or a request too unclear to plan without "
+            "writing its requirements down first. You plan it afterwards; submit no tasks now. In `specialists`, "
+            "name only the ones this change really needs, because each one adds time:\n" + specialists
+            + "  Leave out anyone whose work would not change what gets built. An empty list is fine: then you plan "
+            "the change from the request and the code.\n"
+            "When a contained change could go either way, choose small: speed matters, and every task is reviewed "
+            "and tested either way.\n\n"
+            f"If small, plan it: the roles available are {roles}.\n"
+            "- Plan the smallest thing that does what was asked. Each task is implemented by one agent on its own "
+            "git branch and merged after your review.\n"
+            "- Normally that is ONE task for the one engineer best suited to it. When the request has clearly "
+            "independent parts, make them separate tasks with no dependency between them, on different files, so "
+            "they are worked on at the same time.\n"
+            + ONE_TASK_RULE + common +
+            "- If the repository has no root devfactory.json manifest with a working test command, have a task add "
+            "it, because the platform verifies `main` with it.\n- Keys: T-001, T-002...\n\n"
+            + client_request(project, rnd.request))
+    else:
+        brief = (
+            "A new project has been requested. Decide how big it is, and if it is small, plan it now. The aim is "
+            "to deliver it as fast as its real complexity allows: every extra document, task and review adds "
+            "minutes, so involve only what this project needs.\n\n"
+            "size = small: something one engineer can build directly from the brief, in a single focused "
+            "session or two. A single-page app, a small game, a landing page, a calculator, a script or "
+            "command-line tool, a simple site with no backend or database of its own. It goes straight to "
+            "implementation: no requirements, architecture or design documents, no separate security review.\n"
+            "size = large: a product with several parts that must agree with each other: a backend and a frontend, "
+            "a database, user accounts, several feature areas. You plan it afterwards; submit no tasks now. In "
+            "`specialists`, name only the ones this project really needs, because each one adds time:\n" + specialists
+            + "  An empty list is fine: then you plan it from the brief.\n"
+            "When it could go either way, choose small. A request that says 'simple' means it.\n\n"
+            f"If small, plan it: the roles available are {roles}.\n"
+            "- Use ONE task wherever one engineer can build the whole thing; that is the normal case for a small "
+            "project. Use two or three only when the parts are truly independent (different files, no "
+            "dependency), so they are built at the same time. Each task is implemented by one agent on its own "
+            "git branch and merged after your review, so every extra task costs a review and a merge.\n"
+            "- The task that creates the project owns everything it needs to be complete: the code, its tests, a "
+            "root `devfactory.json` manifest with working setup, test and preview commands (the platform verifies "
+            "and previews `main` with it), and a short README. Do not create separate tasks for scaffolding, "
+            "tooling, Docker, tests, QA, documentation or verification.\n"
+            "- Say in the task description what the client asked for, including any wishes about look and feel, "
+            "so the engineer has the whole picture.\n"
+            + common + "- Keys: T-001, T-002...\n\n"
+            + client_request(project))
     outcome = await run_agent(project_id=project_id, role="tech_lead", purpose="plan", brief=brief,
                               ctx=make_ctx(project_id, cfg, "tech_lead"), result_tool=results.CHANGE_PLAN,
                               workflow_id=wf_id, tool_subset={"read_document", "list_dir", "read_file"})
@@ -142,23 +170,26 @@ async def size_and_plan(project_id: str, wf_id: uuid.UUID, rnd) -> None:
     if decision["size"] == "large":
         team = [r for r in results.CHANGE_SPECIALISTS if r in (decision.get("specialists") or [])]
         who = ", ".join(ROLES[r].name for r in team) or "no extra specialists"
-        await checkpoint(wf_id, "requirements", f"sized as a large change: {who}",
+        await checkpoint(wf_id, "requirements", f"sized as large: {who}",
                          {"mode": "full", "sizing": reason, "team": team})
-        await emit("change_sized", f"Tech Lead: a larger change, bringing in {who}. {reason}", project_id=project_id,
+        await emit("change_sized", f"Tech Lead: larger work, bringing in {who}. {reason}", project_id=project_id,
                    agent_role="tech_lead", payload={"mode": "full", "team": team})
         return
     tasks = scope_keys(decision["tasks"], rnd.prefix)
-    plan = {"prd_assessment": f"Quick change: {reason}", "architecture_assessment": "Planned directly from the code.",
+    plan = {"prd_assessment": f"{'Quick change' if rnd.is_change else 'Small project'}: {reason}",
+            "architecture_assessment": "Planned directly from the " + ("code." if rnd.is_change else "brief."),
             "tasks": tasks}
     md = plan_markdown(plan)
     plan_path = rnd.doc_path("docs/IMPLEMENTATION_PLAN.md")
     await save_artifact(project_id, "plan", "Implementation Plan", md, "tech_lead", path=plan_path,
                         data={"task_count": len(tasks), "mode": "quick"})
-    await commit_to_main(project_id, {plan_path: md + "\n"}, f"docs: add plan for change {rnd.number}", "tech_lead")
+    await commit_to_main(project_id, {plan_path: md + "\n"},
+                         f"docs: add plan for change {rnd.number}" if rnd.is_change else "docs: add implementation plan",
+                         "tech_lead")
     await create_tasks(project_id, tasks, "tech_lead")
-    await checkpoint(wf_id, "requirements", "sized as a small change: straight to work",
+    await checkpoint(wf_id, "requirements", "sized as small: straight to work",
                      {"mode": "quick", "sizing": reason, "team": []})
-    await emit("change_sized", f"Tech Lead: small change, {len(tasks)} task(s), going straight to work. {reason}",
+    await emit("change_sized", f"Tech Lead: small, {len(tasks)} task(s), going straight to work. {reason}",
                project_id=project_id, agent_role="tech_lead", payload={"mode": "quick", "tasks": len(tasks)})
 
 
@@ -297,11 +328,17 @@ async def phase_planning(project_id: str, wf_id: uuid.UUID) -> None:
             "- Prefer 1-6 tasks sized so one agent can finish each in a single focused session. A small change "
             "can be a single task. Keys: T-001, T-002...\n\n"
             if rnd.is_change else
-            "- Cover the whole deliverable: application code, database schema and migrations, automated tests "
-            "(unit, integration and at least one browser-level check for the UI), the root devfactory.json "
-            "manifest with working setup/test/preview commands, Docker configuration for running the project "
-            "independently, an .env.example, and a README with API documentation.\n"
-            "- Prefer 6-14 tasks sized so one agent can finish each in a single focused session. Keys: T-001, T-002...\n\n")
+            "- Cover the whole deliverable: application code, database schema and migrations where there is a "
+            "database, automated tests, the root devfactory.json manifest with working setup/test/preview "
+            "commands, and a README. Add Docker configuration, an .env.example or API documentation only where "
+            "the project actually has services, configuration or an API to document.\n"
+            "- Each engineer writes the tests for what they build, in the same task. Do not create separate "
+            "tasks for tests, QA or verification, except at most one end-to-end check that no single task "
+            "owns. Do not create a task only for scaffolding or tooling: the first task that needs the project "
+            "structure creates it.\n"
+            "- Use as few tasks as the work allows. Every task costs a review and a merge, so split only where "
+            "it lets engineers work at the same time or where different specialists are needed. Tasks should "
+            "each fit one focused session. Keys: T-001, T-002...\n\n")
         brief = (
             ("Review the requirements and the technical design of this change, then produce the implementation "
              "plan for it. " + CHANGE_RULES + "\n\n" if rnd.is_change else

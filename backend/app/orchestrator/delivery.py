@@ -102,9 +102,11 @@ async def phase_delivery(project_id: str, wf_id: uuid.UUID) -> None:
         mine = [t for t in tasks if t.key.startswith(rnd.prefix)]
         unfinished = [t for t in mine if t.status != "done"]
         d = {"ready": verified and not unfinished,
-             "summary": "A quick change, made without requirements or design documents.\n\n"
+             "summary": ("A quick change, made" if rnd.is_change else "Built directly from the brief,")
+                        + " without requirements or design documents.\n\n"
                         + "\n".join(f"- {t.key} {t.title}: {t.status}" for t in mine),
-             "run_instructions": "Unchanged by this change; see the README.",
+             "run_instructions": "Unchanged by this change; see the README." if rnd.is_change
+                                 else "See the README and the `devfactory.json` run manifest.",
              "known_issues": [f"{t.key} {t.title} is {t.status}" + (f": {t.error[:200]}" if t.error else "")
                               for t in unfinished]}
     else:
@@ -129,8 +131,8 @@ async def phase_delivery(project_id: str, wf_id: uuid.UUID) -> None:
         f"**Commits:** {len(commits)} ({sum(c.is_merge for c in commits)} reviewed merges)", "",
         "## Summary", "", d["summary"], "", "## How to run", "", d["run_instructions"], "", "## Known issues", "",
         *([f"- {i}" for i in issues] or ["- None reported."]), "",
-        "## Contents", "", "- `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/DESIGN_SPEC.md`, "
-        "`docs/IMPLEMENTATION_PLAN.md`", "- `docs/TEST_REPORT.md`, `docs/SECURITY_REPORT.md` (if produced)",
+        "## Contents", "", "- Planning documents under `docs/` (those this work needed)",
+        "- `docs/TEST_REPORT.md`, `docs/SECURITY_REPORT.md` (if produced)",
         "- `devfactory.json` run manifest, source code, tests and Docker configuration", ""])
     await save_artifact(project_id, "delivery_summary", "Delivery Summary", md, "tech_lead",
                         path="docs/DELIVERY_SUMMARY.md", data={"ready": ready, "known_issues": issues})

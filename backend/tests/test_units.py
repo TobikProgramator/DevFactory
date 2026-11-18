@@ -226,6 +226,10 @@ def test_a_round_involves_only_the_specialists_it_needs():
 
     first = Round()
     assert all(first.needs(r) for r in ("project_manager", "software_architect", "ui_ux_designer", "security_engineer"))
+    assert not first.sized, "a build started before sizing existed runs the whole process"
+    small_build = Round(mode="quick", team=frozenset())  # a first build can be sized as small too
+    assert small_build.quick and small_build.sized and not small_build.is_change and small_build.prefix == ""
+    assert not any(small_build.needs(r) for r in ("project_manager", "software_architect", "security_engineer"))
     unsized = Round(number=2, request="x")  # asked for the full process explicitly
     assert unsized.needs("ui_ux_designer") and unsized.needs("security_engineer")
     quick = Round(number=2, request="x", mode="quick", team=frozenset())

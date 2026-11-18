@@ -125,6 +125,22 @@ GitHub views refresh when you open or refresh them.
 - The agent pipeline has so far been exercised with a scripted model in tests, not with a real model on an
   imported codebase.
 
+### How much process a project gets
+
+DevFactory sizes the work before doing it, so a small thing is delivered fast and a large thing gets the care it
+needs. The Tech Lead reads the brief and decides:
+
+- **A small project** (a single-page app, a small game, a landing page, a script, a simple tool with no backend
+  of its own) is planned in that same step and built directly: normally one engineer, who writes the code, its
+  tests, the run manifest and a README in one task. The work is reviewed, the platform runs the tests, and it is
+  delivered. No requirements, architecture or design documents, and no separate scaffolding, QA or security
+  tasks.
+- **A larger project** brings in the Project Manager, Architect, Designer and Security Engineer, but only those
+  it needs, and is planned in as few tasks as allow engineers to work in parallel. Each engineer writes the
+  tests for what they build.
+
+The same sizing applies to every later change (below). The project's Overview shows what was decided and why.
+
 ### Changing an existing project
 
 A project is not finished for good when its first build is delivered. Press **Request a change** at the top of

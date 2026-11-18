@@ -114,6 +114,15 @@ def respond(body: dict) -> tuple[str, list[dict]]:
         # The Tech Lead sizes a change: small ones are planned on the spot, large ones get the full process.
         if step == 0:
             return "", [call("read_file", path="calc.py")]
+        if "<change_request>" not in brief:
+            # A new project. One whose brief says "simple" is built directly; the calculator library gets the
+            # whole team, which is what the full-pipeline test exercises.
+            state["build_sizing_brief"] = brief
+            if "simple calculator" in brief:  # the client's words, not the sizing instructions' own
+                return "", [call("submit_change_plan", size="small", reason="One module with its tests.",
+                                 tasks=[{**task("T-001", "Build the calculator module", "backend_engineer"), "complexity": "M"}])]
+            return "", [call("submit_change_plan", size="large", reason="A library with several parts to coordinate.",
+                             specialists=["project_manager", "software_architect", "ui_ux_designer", "security_engineer"])]
         state["sizing_brief"] = brief
         if "thoroughly" in brief:
             return "", [call("submit_change_plan", size="large", specialists=["software_architect"],
