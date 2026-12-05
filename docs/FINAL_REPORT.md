@@ -1,5 +1,8 @@
 # Final engineering report
 
+> **Historical snapshot (10 November 2026).** Written when the platform was first built, before any run with a real
+> language model. What happened once real models ran is in [EXPERIMENT.md](EXPERIMENT.md).
+
 Date: 2026-11-10
 
 ## Outcome
