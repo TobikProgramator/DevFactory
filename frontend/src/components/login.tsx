@@ -21,7 +21,7 @@ const AUTH_ERRORS: Record<string, string> = {
 
 export type GoogleProvider = { configured: boolean; allowlist_configured: boolean; redirect_uri: string };
 
-export function Login({ google, github, error }: { google: GoogleProvider; github?: GoogleProvider; error: string | null }) {
+export function Login({ google, github, dev = false, error }: { google: GoogleProvider; github?: GoogleProvider; dev?: boolean; error: string | null }) {
   const ready = google.configured && google.allowlist_configured;
   const githubReady = !!github?.configured && github.allowlist_configured;
   return (
@@ -53,8 +53,22 @@ export function Login({ google, github, error }: { google: GoogleProvider; githu
         ) : (
           <SetupSteps google={google} />
         )}
+        {dev && <DevSignIn />}
       </div>
     </main>
+  );
+}
+
+/** Shown only when the backend runs with DEV_LOGIN=true (local development). */
+function DevSignIn() {
+  return (
+    <form method="post" action="/api/auth/dev/login" className="mt-5 border-t border-line pt-4">
+      <button type="submit"
+        className="flex h-10 w-full items-center justify-center rounded-md border border-dashed border-strong bg-raised text-sm font-semibold text-ink transition-colors hover:border-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
+        Sign in as dev
+      </button>
+      <p className="mt-2 text-xs text-muted">Development mode (DEV_LOGIN=true): signs in as the local administrator without Google.</p>
+    </form>
   );
 }
 
