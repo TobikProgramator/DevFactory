@@ -29,6 +29,8 @@ async def lifespan(_: FastAPI):
         await system.apply_settings(db)
     await manager.recover_on_startup()
     log.info("devfactory_started")
+    if get_settings().dev_login:
+        log.warning("dev_login_enabled", detail="anyone who can reach the frontend can sign in as admin 'dev'")
     yield
     await manager.shutdown()
     await get_runner().close()

@@ -84,7 +84,8 @@ async def status(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
                                      "redirect_uri": _redirect_uri()},
                           "github": {"configured": s.github_configured,
                                      "allowlist_configured": bool(s.allowed_email_set),
-                                     "redirect_uri": _github_redirect_uri()}},
+                                     "redirect_uri": _github_redirect_uri()},
+                          "dev": {"configured": s.dev_login}},
             "user": _user_json(found[0]) if found else None,
             "csrf_token": found[1].csrf_token if found else None}
 
@@ -252,6 +253,37 @@ async def _free_username(db: AsyncSession, email: str) -> str:
 def _fail_redirect(code: str) -> RedirectResponse:
     resp = RedirectResponse(f"{get_settings().frontend_origin.rstrip('/')}/?auth_error={code}", status_code=302)
     resp.delete_cookie(OAUTH_COOKIE, path=OAUTH_COOKIE_PATH)
+    return resp
+
+
+# ---- Dev sign-in (DEV_LOGIN=true only)
+
+DEV_USERNAME = "dev"
+DEV_EMAIL = "dev@devfactory.local"
+
+
+@router.post("/dev/login")
+async def dev_login(request: Request, db: AsyncSession = Depends(get_db)) -> RedirectResponse:
+    """Sign in as the local administrator "dev" without OAuth. The route does not exist unless DEV_LOGIN=true."""
+    s = get_settings()
+    if not s.dev_login:
+        raise HTTPException(404, "Not Found")
+    await rate_limit(request, "login", s.login_rate_limit_per_minute)
+    user = (await db.execute(select(User).where(User.username == DEV_USERNAME))).scalar_one_or_none()
+    if user is None:
+        user = User(username=DEV_USERNAME, email=DEV_EMAIL, display_name="Dev", is_admin=True)
+        db.add(user)
+        await db.flush()
+        request.state.user = user
+        await audit(db, request, "auth.account_created", "user", str(user.id), {"provider": "dev"})
+    if not user.is_active:
+        raise HTTPException(403, "The dev account has been disabled.")
+    # Relative redirect: the browser stays on whatever address it used to reach the frontend.
+    resp = RedirectResponse("/", status_code=303)
+    await db.execute(delete(UserSession).where(UserSession.expires_at < datetime.now(timezone.utc)))
+    sess = await _open_session(db, request, resp, user)
+    request.state.user = user
+    await audit(db, request, "auth.login", "user", str(user.id), {"provider": "dev", "session": str(sess.id)})
     return resp
 
 

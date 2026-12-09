@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     github_client_secret: str = ""
     github_webhook_base_url: str = ""
 
+    # Local development only: a "Sign in as dev" button that skips OAuth and signs in as the local
+    # administrator "dev". Anyone who can reach the frontend gets in, so never enable it on a reachable server.
+    dev_login: bool = False
+
     @property
     def github_configured(self) -> bool:
         return bool(self.github_client_id and self.github_client_secret)

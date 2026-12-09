@@ -576,3 +576,30 @@ async def test_resuming_after_a_failure_gives_failed_and_blocked_work_another_go
     finally:
         manager._running.pop(pid, None)
         await get_redis().delete(manager.LOCK_KEY.format(project_id=pid))
+
+
+async def test_dev_login_does_not_exist_unless_enabled():
+    async with _anon() as anon:
+        assert (await anon.post("/api/auth/dev/login")).status_code == 404
+        assert (await anon.get("/api/auth/status")).json()["providers"]["dev"] == {"configured": False}
+        assert (await anon.get("/api/projects")).status_code == 401
+
+
+async def test_dev_login_signs_in_the_same_admin_when_enabled(monkeypatch):
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "dev_login", True)
+    ids = []
+    for _ in range(2):
+        async with _anon() as anon:
+            assert (await anon.get("/api/auth/status")).json()["providers"]["dev"] == {"configured": True}
+            r = await anon.post("/api/auth/dev/login")
+            assert r.status_code == 303 and r.headers["location"] == "/"
+            status = (await anon.get("/api/auth/status")).json()
+            assert status["authenticated"] and status["user"]["username"] == "dev"
+            ids.append(status["user"]["id"])
+            anon.headers["x-csrf-token"] = status["csrf_token"]
+            assert (await anon.get("/api/projects")).status_code == 200
+    assert ids[0] == ids[1]
+    async with session_scope() as db:
+        dev = (await db.execute(select(User).where(User.username == "dev"))).scalar_one()
+        assert dev.is_admin
