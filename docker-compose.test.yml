@@ -1,0 +1,53 @@
+# Backend test suite in throw-away containers: ./scripts/test-backend.sh
+# PostgreSQL, Redis and the real execution service (runner) on a private network; nothing is published to the
+# host and every value below is a test-only placeholder. The runner has no isolated Docker daemon here, so the
+# Git, file and GitHub tests run for real and the full pipeline tests skip with "sandbox image not ready".
+name: devfactory-test
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: devfactory
+      POSTGRES_PASSWORD: devfactory-test
+      POSTGRES_DB: devfactory
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devfactory -d devfactory"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  runner:
+    build: ./runner
+    environment:
+      RUNNER_TOKEN: devfactory-test-runner-token
+      WORKSPACES_ROOT: /workspaces
+    tmpfs: [/workspaces]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8100/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  tests:
+    build: ./backend
+    command: ["python", "-m", "pytest", "tests", "-q"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://devfactory:devfactory-test@postgres:5432/devfactory
+      REDIS_URL: redis://redis:6379/0
+      RUNNER_URL: http://runner:8100
+      RUNNER_TOKEN: devfactory-test-runner-token
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      runner: {condition: service_healthy}

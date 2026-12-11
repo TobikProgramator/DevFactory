@@ -37,6 +37,11 @@ os.environ["FRONTEND_ORIGIN"] = "http://test"
 os.environ["GITHUB_CLIENT_ID"] = "gh-test-client"
 os.environ["GITHUB_CLIENT_SECRET"] = "gh-test-secret"
 os.environ["GITHUB_WEBHOOK_BASE_URL"] = "https://devfactory.example.com"
+if not os.environ.get("DEVFACTORY_SECRET_KEY"):
+    # Stored credentials are encrypted; outside the compose stack there is no key, so use a throw-away one.
+    from cryptography.fernet import Fernet
+
+    os.environ["DEVFACTORY_SECRET_KEY"] = Fernet.generate_key().decode()
 
 import pytest_asyncio  # noqa: E402
 
